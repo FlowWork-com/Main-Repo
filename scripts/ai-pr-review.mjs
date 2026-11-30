@@ -2,7 +2,7 @@ import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 
 const MAX_REVIEW_FILES = 10;
-const MAX_DIFF_CHARS = 26_000;
+const MAX_DIFF_CHARS = 23_000;
 const MAX_PATCH_CHARS_PER_FILE = 22_000;
 const MAX_REVIEW_OUTPUT_CHARS = 12_000;
 const COMMENT_MARKER = '<!-- flowwork-ai-pr-review -->';
@@ -73,7 +73,7 @@ export function buildReviewPrompt(pullRequest, reviewedFiles, skippedFiles, trun
     pullRequest: {
       number: pullRequest.number,
       title: redactSensitiveData(pullRequest.title).slice(0, 500),
-      description: redactSensitiveData(pullRequest.body ?? '').slice(0, 1_000),
+      description: redactSensitiveData(pullRequest.body ?? '').slice(0, 300),
       baseBranch: redactSensitiveData(pullRequest.base?.ref ?? 'unknown'),
       headBranch: redactSensitiveData(pullRequest.head?.ref ?? 'unknown'),
     },
@@ -256,7 +256,7 @@ async function callDeepSeek(apiKey, model, prompt) {
   };
 }
 
-export const GROQ_MAX_COMPLETION_TOKENS = 500;
+export const GROQ_MAX_COMPLETION_TOKENS = 200;
 
 // Reserve a compact completion budget and cap/compact the submitted diff so
 // the combined request is less likely to exceed Groq's on-demand TPM allowance.

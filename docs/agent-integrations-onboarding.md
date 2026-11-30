@@ -22,7 +22,7 @@ It is an engineering review checkpoint, not a new FlowWork runtime agent. It doe
 | ChatGPT | Requirements clarification, architecture discussion, and decision synthesis | Human-operated development checkpoint; not a FlowWork production runtime dependency. |
 | Codex | Issue-scoped implementation and test work | Development tool. Continue requiring a dedicated branch, CI, review, and human merge. No self-merge or deployment authority. |
 | Devin | Issue-scoped implementation that produces a reviewable branch / PR | Not integrated with FlowWork yet. Requires Devin V3 service-user setup and a deliberately scoped repository connection. |
-| Gemini | Candidate alternative for the existing invoice-extraction role | Not integrated. Needs its own native provider adapter and fixture-based parity evaluation; do not point the current Groq Chat Completions adapter at Gemini. |
+| Gemini | Optional alternative for the existing invoice-extraction role | A separate native Gemini Developer API adapter is implemented in this branch. It remains opt-in; staging configuration and synthetic PDF/image acceptance are still required before changing the active provider. |
 
 The implementation deliberately does not fan every request out to every model. The selected reviewer(s) are invoked only when a maintainer manually dispatches the workflow.
 
@@ -44,6 +44,25 @@ The workflow defaults are:
 | DeepSeek | deepseek-flash | https://api.deepseek.com/chat/completions (see [DeepSeek Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/)) |
 
 Models are explicit workflow settings and can be updated after a reviewed model/version change. Provider account billing and rate limits still apply. Selecting both calls both APIs and may incur charges from each provider.
+
+### Optional Gemini invoice-extraction provider (separate from PR review)
+
+This provider is configured on the **FlowWork Staging Supabase Edge Function**, not in GitHub Actions. Create a Gemini Developer API key in [Google AI Studio](https://aistudio.google.com/app/apikey), then add these values to the staging Edge Function secrets:
+
+```sh
+FLOWWORK_INVOICE_PROVIDER=gemini-native
+FLOWWORK_INVOICE_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+FLOWWORK_INVOICE_MODEL=gemini-3.8-flash
+# FLOWWORK_INVOICE_API_KEY=<Gemini Developer API key>
+```
+
+The model ID is explicit and configurable; the example uses Google's currently documented `gemini-3.8-flash` model. The adapter calls the native `models/{model}:generateContent` endpoint with the API key in the `x-goog-api-key` header. It sends image data using Gemini `inlineData` parts and requests JSON output with `generationConfig.responseMimeType`. See the [Gemini API getting-started guide](https://ai.google.dev/gemini-api/docs/get-started), [Generate Content API](https://ai.google.dev/api/generate-content), and [structured output guide](https://ai.google.dev/gemini-api/docs/structured-output).
+
+The adapter reuses FlowWork's local PDF-to-PNG renderer and existing document-size/page limits. The eight-field result still passes through FlowWork's existing normalizer; missing or uncertain values remain null/flagged, and `reviewRequired: true` remains mandatory. The existing high-risk approval gate runs before any invoice bytes are sent to a model, and successful extraction does not complete the workflow.
+
+This is an API-key integration only: it does not add Google sign-in, OAuth, profile access, or a new runtime role. However, invoice content is transmitted to Google's Gemini API after the user-approved execution. Use synthetic staging invoices until your organization has reviewed the applicable data-handling terms and approved the provider for the intended data.
+
+Do not set the Gemini provider secrets on production or replace the current Groq staging settings as part of this code PR. After merge, configure only the staging Edge Function secrets, redeploy the `execute-tool` function to staging, and follow [the synthetic invoice acceptance procedure](staging-invoice-extraction-acceptance.md). Record the model ID, provider observation, critical-field matches, and overall fixture result. There is no automatic fallback between Gemini and Groq: an incomplete or unsupported provider configuration fails closed.
 
 ## 3. Run a review
 
@@ -82,7 +101,7 @@ The AI reviewer is advisory. It does not run the project's CI, inspect live secr
 ## 5. Integration sequence after this PR
 
 1. **Groq / Claude / DeepSeek PR review:** select one configured provider, add its corresponding repository Actions secret, run against a small non-sensitive PR, verify the comment, model ID, and returned input/output token counts, then confirm usage in the provider console.
-2. **Gemini invoice adapter:** implement a separate native Gemini adapter against the existing invoice-extraction interface. Preserve the current approval gate, human review, null/abstention behavior, document-size limits, and evidence handling. Compare it against the same synthetic PDF/image fixtures as the current provider before changing any assignment.
+2. **Gemini invoice adapter:** configure the optional native adapter in staging and run the same synthetic PDF/image fixture acceptance used for the Groq adapter. Compare critical-field matches, missing-value behavior, latency, and usage before changing any active assignment.
 3. **Devin implementation service:** connect a dedicated Devin service user using its V3 API key and a narrowly scoped GitHub repository connection. It should receive one bounded issue, produce a branch/PR, and stop for existing CI and human review. It must not receive production secrets, self-merge, change branch protection, or deploy.
 4. **Codex development integration:** retain the current dedicated-branch coding workflow. A later SDK/app-server integration should preserve explicit approval events and keep the agent separate from repository merge/deployment authority.
 5. **Runtime model expansion:** only consider additional providers for existing planner, FinNLP reviewer, or invoice extractor checkpoints after provider-specific request/response adapters, schema validation, compatibility tests, synthetic evaluations, latency/cost observations, and staging acceptance exist.

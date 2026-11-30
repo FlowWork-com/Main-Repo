@@ -186,7 +186,7 @@ Deno.test('Gemini native invoice extractor sends every rendered PDF page as inli
     apiKey: 'gemini-server-only-test-key',
     fetcher: async (input, init) => {
       requestUrl = String(input);
-      requestHeaders = init?.headers as Record<string, string>;
+      requestHeaders = Object.fromEntries(new Headers(init?.headers).entries());
       requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
       return Response.json({
         candidates: [{

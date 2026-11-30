@@ -59,5 +59,7 @@ jobs:
           deno run \
             --config supabase/functions/execute-tool/deno.json \
             --node-modules-dir=auto \
-            --allow-all \
+            --allow-env=GEMINI_API_KEY,GEMINI_MODEL \
+            --allow-net=generativelanguage.googleapis.com \
+            --allow-read=. \
             scripts/gemini-invoice-api-smoke.ts

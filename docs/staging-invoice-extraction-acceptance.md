@@ -1,16 +1,37 @@
 # Staging invoice extraction acceptance
 
 **Purpose:** prepare a synthetic PDF invoice in FlowWork Staging and verify the real invoice-extraction provider only after a distinct workspace member explicitly approves the task in the FlowWork UI. Automated preparation is manual-only. It does not approve or execute the high-risk tool.
+ 
+## Gemini-specific preflight (live API and adapter check)
+
+Before changing the staging Edge Function provider, run the separate **Gemini synthetic invoice API smoke test** from GitHub Actions on `main`:
+
+1. Add `GEMINI_API_KEY` as a secret in the repository's GitHub Actions **staging environment**. This key is used only by the manual smoke workflow; it is never printed.
+2. Open **Actions → Gemini synthetic invoice API smoke test → Run workflow** and leave the model as `gemini-3.8-flash`, unless a different supported Gemini Developer API model is being evaluated.
+3. The workflow sends a generated, one-page fictitious PDF through the exact `createGeminiInvoiceExtractor` implementation used by FlowWork. It locally renders the PDF with the same PDFium code, calls Gemini's native `generateContent` API, normalizes the result with FlowWork's invoice report normalizer, and prints field matches plus provider latency and token usage when returned.
+4. The live API smoke passes only when all five critical fields (invoice number, date, vendor, currency, and grand total) match, at least 7 of 8 total fields match, the call succeeds, and `reviewRequired: true` remains set.
+
+This is an **API/adapter preflight only**. It does not connect to Supabase, create a task, approve an operation, deploy an Edge Function, or prove the deployed FlowWork app is using Gemini. It sends only the generated synthetic fixture to Google. Do not use real invoices with this workflow.
+
+For the actual FlowWork staging test, independently set the Staging `execute-tool` Edge Function secrets to the Gemini profile below and deploy only that function to Staging. The GitHub Actions `GEMINI_API_KEY` secret and the Supabase Edge Function `FLOWWORK_INVOICE_API_KEY` secret are stored separately; set each through its respective secret manager. The code workflow does not copy or rotate either secret.
+
+```sh
+FLOWWORK_INVOICE_PROVIDER=gemini-native
+FLOWWORK_INVOICE_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+FLOWWORK_INVOICE_MODEL=gemini-3.8-flash
+# FLOWWORK_INVOICE_API_KEY=<Gemini Developer API key>
+```
+
+Then continue with the existing two-person approval procedure below. Verify the resulting `provider_call_metrics` entry identifies `generativelanguage.googleapis.com` and the selected Gemini model. A successful API preflight alone is not a staging end-to-end acceptance result.
+
 
 ## Preconditions
 
 1. Deploy the current `main` revision of `execute-tool` to the dedicated FlowWork Staging project.
-2. In **Supabase → Edge Functions → Secrets** for FlowWork Staging, verify that the invoice role is configured independently of the Groq planner/FinNLP reviewer:
-   - `FLOWWORK_INVOICE_PROVIDER=groq-qwen-vision`
-   - `FLOWWORK_INVOICE_BASE_URL=https://api.groq.com/openai/v1`
-   - `FLOWWORK_INVOICE_MODEL=qwen/qwen3.8-27b`
-   - `FLOWWORK_INVOICE_API_KEY` is a server-side Groq key stored under its own invoice-role secret name
-3. The invoice adapter renders every PDF page locally with PDFium WebAssembly and sends PNG `image_url` parts to Qwen. JPEG/PNG attachments are sent as image inputs. Groq supports up to three image inputs per request, so PDFs over three pages are rejected rather than truncated. This is a dedicated invoice profile; it does not inherit planner/FinNLP configuration.
+2. In **Supabase → Edge Functions → Secrets** for FlowWork Staging, configure exactly one invoice profile, independently of the Groq planner/FinNLP reviewer:
+   - **Existing Groq profile:** `FLOWWORK_INVOICE_PROVIDER=groq-qwen-vision`, `FLOWWORK_INVOICE_BASE_URL=https://api.groq.com/openai/v1`, `FLOWWORK_INVOICE_MODEL=qwen/qwen3.8-27b`, and the invoice-role `FLOWWORK_INVOICE_API_KEY` set to a server-side Groq key.
+   - **Gemini profile:** `FLOWWORK_INVOICE_PROVIDER=gemini-native`, `FLOWWORK_INVOICE_BASE_URL=https://generativelanguage.googleapis.com/v1beta`, `FLOWWORK_INVOICE_MODEL=gemini-3.8-flash`, and the invoice-role `FLOWWORK_INVOICE_API_KEY` set to a Gemini Developer API key.
+3. The invoice adapter renders every PDF page locally with PDFium WebAssembly. Groq receives PNG `image_url` parts; Gemini receives native `inlineData` parts. JPEG/PNG attachments retain their MIME types. The existing size and three-page PDF limits remain enforced. This is a dedicated invoice profile; it does not inherit planner/FinNLP configuration.
 4. Configure the GitHub Actions `staging` environment:
    - Variable `STAGING_SUPABASE_PROJECT_REF`
    - Secrets `STAGING_SUPABASE_URL`, `STAGING_SUPABASE_ANON_KEY`
@@ -52,6 +73,8 @@ The output provides:
 - Task ID
 - Attachment file ID
 - Approval request ID
+
+After extraction, compare the provider metrics against the configured provider. For Gemini, the expected provider ID is `generativelanguage.googleapis.com`; the model ID must match the Staging Edge Function configuration. A missing metric or mismatched provider means the run is not accepted, even if the UI displays extracted values.
 
 ## Complete the real approval and provider test
 

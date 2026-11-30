@@ -1,0 +1,65 @@
+name: Gemini synthetic invoice API smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Gemini Developer API model ID"
+        type: string
+        required: true
+        default: gemini-3.8-flash
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flowwork-gemini-invoice-api-smoke
+  cancel-in-progress: false
+
+jobs:
+  gemini-invoice-smoke:
+    name: Run synthetic invoice against Gemini
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.6
+
+      - name: Validate Gemini smoke configuration
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ inputs.model }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$GEMINI_API_KEY" ]]; then
+            echo "::error::Add GEMINI_API_KEY to the GitHub Actions staging environment secrets."
+            exit 1
+          fi
+          if [[ ! "$GEMINI_MODEL" =~ ^gemini-[A-Za-z0-9.-]{1,100}$ ]]; then
+            echo "::error::The model input must be a valid Gemini model identifier."
+            exit 1
+          fi
+          echo "Gemini API key is present; the key value will not be printed."
+          echo "Selected model: $GEMINI_MODEL"
+
+      - name: Run live Gemini synthetic invoice smoke test
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ inputs.model }}
+        run: |
+          deno run \
+            --config supabase/functions/execute-tool/deno.json \
+            --node-modules-dir=auto \
+            --allow-env=GEMINI_API_KEY,GEMINI_MODEL \
+            --allow-net=generativelanguage.googleapis.com \
+            --allow-read=. \
+            scripts/gemini-invoice-api-smoke.ts

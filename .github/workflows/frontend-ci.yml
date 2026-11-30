@@ -102,6 +102,8 @@ jobs:
 
       - name: Check manual staging invoice acceptance script syntax
         run: node --check scripts/staging-invoice-extraction-smoke.mjs
+      - name: Check Gemini invoice API smoke script
+        run: deno check --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto --unstable-sloppy-imports scripts/gemini-invoice-api-smoke.ts
       - name: Check and test AI-assisted PR review script
         run: |
           node --check scripts/ai-pr-review.mjs

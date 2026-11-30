@@ -184,8 +184,8 @@ test("redacts credentials from GitHub API error details", () => {
 test("keeps Groq completion reservations bounded for on-demand TPM limits", () => {
   const request = buildGroqChatCompletionRequest("openai/gpt-oss-120b", "Review this bounded diff.");
 
-  assert.equal(GROQ_MAX_COMPLETION_TOKENS, 200);
-  assert.equal(request.max_completion_tokens, 200);
+  assert.equal(GROQ_MAX_COMPLETION_TOKENS, 500);
+  assert.equal(request.max_completion_tokens, 500);
   assert.equal(request.model, "openai/gpt-oss-120b");
   assert.equal(request.reasoning_effort, 'low');
   assert.equal(request.temperature, 0.1);

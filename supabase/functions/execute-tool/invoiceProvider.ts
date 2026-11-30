@@ -385,7 +385,7 @@ function readGeminiCompletionContent(value: unknown): string | null {
       textParts.push(part.text);
     }
   }
-  const text = textParts.join('\\n');
+  const text = textParts.join('\n');
   return text.length > 0 && text.length <= 60_000 ? text : null;
 }
 

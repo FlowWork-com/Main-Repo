@@ -187,7 +187,8 @@ test("keeps Groq completion reservations bounded for on-demand TPM limits", () =
   assert.equal(GROQ_MAX_COMPLETION_TOKENS, 200);
   assert.equal(request.max_completion_tokens, 200);
   assert.equal(request.model, "openai/gpt-oss-120b");
-  assert.equal(request.reasoning_effort, 'low');\n  assert.equal(request.temperature, 0.1);
+  assert.equal(request.reasoning_effort, 'low');
+  assert.equal(request.temperature, 0.1);
   assert.equal(request.messages[0].role, "system");
   assert.match(request.messages[0].content, /senior code reviewer/);
   assert.deepEqual(request.messages[1], {

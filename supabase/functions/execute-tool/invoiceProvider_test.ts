@@ -1,4 +1,5 @@
 import {
+  createGeminiInvoiceExtractor,
   createGroqQwenInvoiceExtractor,
   createInvoiceDocumentExtractorFromEnvironment,
 } from './invoiceProvider.ts';
@@ -84,6 +85,8 @@ function makeImage(): TaskFileContent {
 
 const BASE_URL = 'https://api.groq.com/openai/v1';
 const MODEL = 'qwen/qwen3.8-27b';
+const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+const GEMINI_MODEL = 'gemini-3.8-flash';
 
 Deno.test('Groq invoice extractor converts all PDF pages to PNG image parts', async () => {
   let requestUrl = '';
@@ -172,24 +175,174 @@ Deno.test('Groq invoice extractor rejects PDFs over the provider image limit wit
   assertEquals(providerCalled, false);
 });
 
-Deno.test('invoice environment factory only enables the dedicated Groq vision profile', () => {
-  const valid = {
+Deno.test('Gemini native invoice extractor sends every rendered PDF page as inlineData', async () => {
+  let requestUrl = '';
+  let requestHeaders: Record<string, string> = {};
+  let requestBody: Record<string, unknown> = {};
+  const observations: unknown[] = [];
+  const extractor = createGeminiInvoiceExtractor({
+    baseUrl: GEMINI_BASE_URL,
+    modelName: GEMINI_MODEL,
+    apiKey: 'gemini-server-only-test-key',
+    fetcher: async (input, init) => {
+      requestUrl = String(input);
+      requestHeaders = init?.headers as Record<string, string>;
+      requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json({
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [{ text: JSON.stringify({
+              invoiceNumber: { value: 'SYNTH-INV-0001', confidence: 0.99 },
+            }) }],
+          },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: { promptTokenCount: 130, candidatesTokenCount: 24, totalTokenCount: 154 },
+      });
+    },
+  });
+  const result = await extractor(makePdf(2), undefined, (observation) => { observations.push(observation); });
+  assertEquals(requestUrl, GEMINI_BASE_URL + '/models/' + GEMINI_MODEL + ':generateContent');
+  assertEquals(requestHeaders['x-goog-api-key'], 'gemini-server-only-test-key');
+  assertEquals(requestUrl.includes('gemini-server-only-test-key'), false);
+  assertEquals(requestBody['generationConfig'], {
+    responseMimeType: 'application/json',
+    temperature: 0.1,
+    maxOutputTokens: 1800,
+  });
+  const systemInstruction = requestBody['systemInstruction'] as { parts: Array<{ text: string }> };
+  assert(systemInstruction.parts[0]?.text.includes('untrusted input'), 'Expected the document prompt-injection guard.');
+  const contents = requestBody['contents'] as Array<{ parts: Array<Record<string, unknown>> }>;
+  const parts = contents[0]?.parts ?? [];
+  const imageParts = parts.filter((part) => 'inlineData' in part);
+  assertEquals(imageParts.length, 2);
+  for (const part of imageParts) {
+    const image = part['inlineData'] as { mimeType: string; data: string };
+    assertEquals(image.mimeType, 'image/png');
+    const png = Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0));
+    assertEquals(Array.from(png.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
+  }
+  assertEquals((result as Record<string, unknown>)['invoiceNumber'], { value: 'SYNTH-INV-0001', confidence: 0.99 });
+  assertEquals(observations.length, 1);
+  const observation = observations[0] as Record<string, unknown>;
+  assertEquals(observation.stage, 'invoice_extraction');
+  assertEquals(observation.providerId, 'generativelanguage.googleapis.com');
+  assertEquals(observation.modelId, GEMINI_MODEL);
+  assertEquals(observation.outcome, 'succeeded');
+  assertEquals(observation.inputTokens, 130);
+  assertEquals(observation.outputTokens, 24);
+  assertEquals(observation.totalTokens, 154);
+  assertEquals(JSON.stringify(observations).includes('gemini-server-only-test-key'), false);
+});
+
+Deno.test('Gemini native invoice extractor sends JPEGs as inlineData with the source MIME type', async () => {
+  let requestBody: Record<string, unknown> = {};
+  const extractor = createGeminiInvoiceExtractor({
+    baseUrl: GEMINI_BASE_URL,
+    modelName: GEMINI_MODEL,
+    apiKey: 'gemini-server-only-test-key',
+    fetcher: async (_input, init) => {
+      requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json({
+        candidates: [{
+          content: { parts: [{ text: '{"invoiceNumber":{"value":null,"confidence":0}}' }] },
+        }],
+      });
+    },
+  });
+  await extractor(makeImage());
+  const contents = requestBody['contents'] as Array<{ parts: Array<Record<string, unknown>> }>;
+  const imagePart = contents[0]?.parts.find((part) => 'inlineData' in part);
+  assert(imagePart, 'Expected a Gemini inlineData image part.');
+  const inlineData = imagePart['inlineData'] as { mimeType: string; data: string };
+  assertEquals(inlineData.mimeType, 'image/jpeg');
+  assertEquals(atob(inlineData.data), String.fromCharCode(0xff, 0xd8, 0xff, 0xd9));
+});
+
+Deno.test('Gemini adapter ignores thought-only text and fails closed on empty model output', async () => {
+  const observations: unknown[] = [];
+  const extractor = createGeminiInvoiceExtractor({
+    baseUrl: GEMINI_BASE_URL,
+    modelName: GEMINI_MODEL,
+    apiKey: 'gemini-server-only-test-key',
+    fetcher: async () => Response.json({
+      candidates: [{
+        content: {
+          parts: [{ thought: true, text: '{"invoiceNumber":{"value":"invented","confidence":1}}' }],
+        },
+        finishReason: 'MAX_TOKENS',
+      }],
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, totalTokenCount: 110 },
+    }),
+  });
+  let message = '';
+  try {
+    await extractor(makeImage(), undefined, (observation) => { observations.push(observation); });
+  } catch (error) {
+    message = error instanceof Error ? error.message : '';
+  }
+  assertEquals(message, 'Invoice provider returned no structured content.');
+  const observation = observations[0] as Record<string, unknown>;
+  assertEquals(observation.failureCategory, 'invalid_response');
+  assertEquals(observation.inputTokens, 100);
+  assertEquals(observation.outputTokens, 10);
+});
+
+Deno.test('Gemini rate limits are classified without surfacing provider response bodies or API keys', async () => {
+  const observations: unknown[] = [];
+  const extractor = createGeminiInvoiceExtractor({
+    baseUrl: GEMINI_BASE_URL,
+    modelName: GEMINI_MODEL,
+    apiKey: 'gemini-server-only-test-key',
+    fetcher: async () => new Response('private Gemini provider response', { status: 429 }),
+  });
+  let message = '';
+  try {
+    await extractor(makeImage(), undefined, (observation) => { observations.push(observation); });
+  } catch (error) {
+    message = error instanceof Error ? error.message : '';
+  }
+  assertEquals(message, 'Invoice provider is rate limited.');
+  const observation = observations[0] as Record<string, unknown>;
+  assertEquals(observation.failureCategory, 'rate_limited');
+  assertEquals(JSON.stringify(observations).includes('private Gemini provider response'), false);
+  assertEquals(JSON.stringify(observations).includes('gemini-server-only-test-key'), false);
+});
+
+Deno.test('invoice environment factory enables only the explicitly configured Groq or Gemini adapter', () => {
+  const validGroq = {
     FLOWWORK_INVOICE_PROVIDER: 'groq-qwen-vision',
     FLOWWORK_INVOICE_BASE_URL: BASE_URL,
     FLOWWORK_INVOICE_MODEL: MODEL,
     FLOWWORK_INVOICE_API_KEY: 'groq-test-key',
   };
-  assertEquals(typeof createInvoiceDocumentExtractorFromEnvironment(valid), 'function');
+  const validGemini = {
+    FLOWWORK_INVOICE_PROVIDER: 'gemini-native',
+    FLOWWORK_INVOICE_BASE_URL: GEMINI_BASE_URL,
+    FLOWWORK_INVOICE_MODEL: GEMINI_MODEL,
+    FLOWWORK_INVOICE_API_KEY: 'gemini-test-key',
+  };
+  assertEquals(typeof createInvoiceDocumentExtractorFromEnvironment(validGroq), 'function');
+  assertEquals(typeof createInvoiceDocumentExtractorFromEnvironment(validGemini), 'function');
   assertEquals(createInvoiceDocumentExtractorFromEnvironment({
-    ...valid,
+    ...validGroq,
     FLOWWORK_INVOICE_PROVIDER: 'openai-compatible',
   }), undefined);
   assertEquals(createInvoiceDocumentExtractorFromEnvironment({
-    ...valid,
+    ...validGemini,
     FLOWWORK_INVOICE_BASE_URL: 'https://attacker.example/v1',
   }), undefined);
   assertEquals(createInvoiceDocumentExtractorFromEnvironment({
-    ...valid,
+    ...validGemini,
+    FLOWWORK_INVOICE_MODEL: '../other-model',
+  }), undefined);
+  assertEquals(createInvoiceDocumentExtractorFromEnvironment({
+    ...validGemini,
+    FLOWWORK_INVOICE_API_KEY: '',
+  }), undefined);
+  assertEquals(createInvoiceDocumentExtractorFromEnvironment({
+    ...validGroq,
     FLOWWORK_INVOICE_MODEL: 'openai/gpt-oss-120b',
   }), undefined);
 });

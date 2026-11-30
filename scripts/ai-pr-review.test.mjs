@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   buildReviewPrompt,
   buildGroqChatCompletionRequest,
+  extractGroqReviewText,
+  formatGroqEmptyResponse,
   GROQ_MAX_COMPLETION_TOKENS,
   formatProviderError,
   formatGitHubApiError,
@@ -229,7 +231,7 @@ test("extracts text from supported Groq message content shapes", () => {
   assert.equal(extractGroqReviewText({ choices: [{ message: { content: "  Review text  " } }] }), "Review text");
   assert.equal(extractGroqReviewText({
     choices: [{ message: { content: [{ type: "text", text: "Finding A" }, { type: "text", text: "Finding B" }] } }],
-  }), "Finding A\\nFinding B");
+  }), ["Finding A", "Finding B"].join("\n"));
   assert.equal(extractGroqReviewText({ choices: [{ message: { content: null } }] }), "");
 });
 

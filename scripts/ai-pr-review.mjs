@@ -256,7 +256,7 @@ async function callDeepSeek(apiKey, model, prompt) {
   };
 }
 
-export const GROQ_MAX_COMPLETION_TOKENS = 200;
+export const GROQ_MAX_COMPLETION_TOKENS = 500;
 
 // Reserve a compact completion budget and cap/compact the submitted diff so
 // the combined request is less likely to exceed Groq's on-demand TPM allowance.
@@ -264,6 +264,7 @@ export function buildGroqChatCompletionRequest(model, prompt) {
   return {
     model,
     max_completion_tokens: GROQ_MAX_COMPLETION_TOKENS,
+    reasoning_effort: 'low',
     temperature: 0.1,
     messages: [
       { role: 'system', content: REVIEW_SYSTEM_PROMPT },
@@ -293,8 +294,8 @@ async function callGroq(apiKey, model, prompt) {
     throw new Error(formatProviderError('Groq', response.status, errorPayload));
   }
   const payload = await readBoundedJson(response, 512 * 1024, 'Groq');
-  const text = payload?.choices?.[0]?.message?.content;
-  if (typeof text !== 'string' || !text.trim()) throw new Error('Groq returned no review text.');
+  const text = extractGroqReviewText(payload);
+  if (!text) throw new Error(formatGroqEmptyResponse(payload));
   return {
     text: redactSensitiveData(text).slice(0, MAX_REVIEW_OUTPUT_CHARS),
     usage: {
@@ -302,6 +303,42 @@ async function callGroq(apiKey, model, prompt) {
       outputTokens: readTokenCount(payload?.usage?.completion_tokens),
     },
   };
+}
+
+export function extractGroqReviewText(payload) {
+  const content = payload?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+      .map((part) => part.text)
+      .join('\\n')
+      .trim();
+  }
+  return '';
+}
+
+export function formatGroqEmptyResponse(payload) {
+  const choice = payload?.choices?.[0];
+  const message = choice?.message;
+  const parts = ['Groq returned no review text.'];
+  if (typeof choice?.finish_reason === 'string') {
+    parts.push('Finish reason: ' + choice.finish_reason + '.');
+  }
+  const promptTokens = readTokenCount(payload?.usage?.prompt_tokens);
+  const completionTokens = readTokenCount(payload?.usage?.completion_tokens);
+  if (promptTokens !== null || completionTokens !== null) {
+    parts.push('Usage: ' +
+      (promptTokens === null ? 'prompt unavailable' : promptTokens + ' prompt tokens') + ', ' +
+      (completionTokens === null ? 'completion unavailable' : completionTokens + ' completion tokens') + '.');
+  }
+  if (typeof message?.reasoning === 'string' && message.reasoning.length > 0) {
+    parts.push('A reasoning field was returned but was not treated as review output.');
+  }
+  if (typeof message?.refusal === 'string' && message.refusal.trim()) {
+    parts.push('The provider returned a refusal marker.');
+  }
+  return parts.join(' ');
 }
 
 export function readTokenCount(value) {

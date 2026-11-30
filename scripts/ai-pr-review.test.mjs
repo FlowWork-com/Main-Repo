@@ -185,7 +185,7 @@ test("keeps Groq completion reservations bounded for on-demand TPM limits", () =
   assert.equal(GROQ_MAX_COMPLETION_TOKENS, 200);
   assert.equal(request.max_completion_tokens, 200);
   assert.equal(request.model, "openai/gpt-oss-120b");
-  assert.equal(request.temperature, 0.1);
+  assert.equal(request.reasoning_effort, 'low');\n  assert.equal(request.temperature, 0.1);
   assert.equal(request.messages[0].role, "system");
   assert.match(request.messages[0].content, /senior code reviewer/);
   assert.deepEqual(request.messages[1], {
@@ -223,4 +223,26 @@ test("prioritizes implementation files before tests, entrypoints, and documentat
   assert.equal(reviewPriority("src/frontend/components/FindingsPanel.test.tsx"), 1);
   assert.equal(reviewPriority("src/frontend/App.tsx"), 2);
   assert.equal(reviewPriority("docs/agent-integrations-onboarding.md"), 3);
+});
+
+test("extracts text from supported Groq message content shapes", () => {
+  assert.equal(extractGroqReviewText({ choices: [{ message: { content: "  Review text  " } }] }), "Review text");
+  assert.equal(extractGroqReviewText({
+    choices: [{ message: { content: [{ type: "text", text: "Finding A" }, { type: "text", text: "Finding B" }] } }],
+  }), "Finding A\\nFinding B");
+  assert.equal(extractGroqReviewText({ choices: [{ message: { content: null } }] }), "");
+});
+
+test("reports safe Groq empty-response metadata without exposing reasoning text", () => {
+  const diagnostic = formatGroqEmptyResponse({
+    choices: [{
+      finish_reason: "length",
+      message: { content: null, reasoning: "private reasoning must not be logged" },
+    }],
+    usage: { prompt_tokens: 7200, completion_tokens: 500 },
+  });
+  assert.match(diagnostic, /Finish reason: length/);
+  assert.match(diagnostic, /7200 prompt tokens, 500 completion tokens/);
+  assert.match(diagnostic, /reasoning field was returned/);
+  assert.doesNotMatch(diagnostic, /private reasoning/);
 });

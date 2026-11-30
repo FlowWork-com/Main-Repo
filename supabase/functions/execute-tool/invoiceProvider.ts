@@ -191,7 +191,7 @@ export function createGroqQwenInvoiceExtractor(
 export function createGeminiInvoiceExtractor(
   config: InvoiceVisionProviderConfig,
 ): InvoiceDocumentExtractor {
-  const endpoint = `${config.baseUrl.replace(/\\/+$/, '')}/models/${config.modelName}:generateContent`;
+  const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/models/${config.modelName}:generateContent`;
   const fetcher = config.fetcher ?? fetch;
 
   return async (
@@ -379,10 +379,13 @@ function readGeminiCompletionContent(value: unknown): string | null {
   if (!isRecord(value) || !Array.isArray(value.candidates)) return null;
   const first = value.candidates[0];
   if (!isRecord(first) || !isRecord(first.content) || !Array.isArray(first.content.parts)) return null;
-  const text = first.content.parts
-    .filter((part) => isRecord(part) && part.thought !== true && typeof part.text === 'string')
-    .map((part) => (part as Record<string, string>).text)
-    .join('\\n');
+  const textParts: string[] = [];
+  for (const part of first.content.parts) {
+    if (isRecord(part) && part.thought !== true && typeof part.text === 'string') {
+      textParts.push(part.text);
+    }
+  }
+  const text = textParts.join('\\n');
   return text.length > 0 && text.length <= 60_000 ? text : null;
 }
 
@@ -450,8 +453,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isAllowedGeminiBaseUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.origin === 'https://generativelanguage.googleapis.com' &&
-      url.pathname.replace(/\\/+$/, '') === '/v1beta' &&
+    return url.origin + url.pathname.replace(/\/+$/, '') === GEMINI_BASE_URL &&
       !url.username && !url.password && !url.search && !url.hash;
   } catch {
     return false;

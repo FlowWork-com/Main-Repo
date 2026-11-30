@@ -119,12 +119,13 @@ async function main(): Promise<void> {
     timeoutMs: 60_000,
   });
 
+  const syntheticFile = makeSyntheticInvoicePdf();
   const raw = await extractor(
-    makeSyntheticInvoicePdf(),
+    syntheticFile,
     undefined,
     (value) => { observation = value; },
   );
-  const report = normalizeInvoiceExtraction(makeSyntheticInvoicePdf(), raw);
+  const report = normalizeInvoiceExtraction(syntheticFile, raw);
   const durationMs = observation?.durationMs ??
     Math.max(0, Math.round(performance.now() - startedAt));
 

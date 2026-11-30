@@ -312,7 +312,7 @@ export function extractGroqReviewText(payload) {
     return content
       .filter((part) => part?.type === 'text' && typeof part.text === 'string')
       .map((part) => part.text)
-      .join('\\n')
+      .join('\n')
       .trim();
   }
   return '';

@@ -340,6 +340,7 @@ Deno.test('Cloudflare Llama 4 Scout invoice extractor sends PDF pages as image_u
   const result = await extractor(makePdf(2), undefined, (observation) => { observations.push(observation); });
   assertEquals(requestUrl, CLOUDFLARE_BASE_URL + '/accounts/' + CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions');
   assertEquals(requestHeaders['authorization'], 'Bearer cloudflare-server-only-test-token');
+  assertEquals(requestHeaders['cf-aig-gateway-id'], 'default');
   assertEquals(requestUrl.includes('cloudflare-server-only-test-token'), false);
   assertEquals(requestBody['model'], CLOUDFLARE_MODEL);
   assertEquals(requestBody['max_tokens'], 1800);

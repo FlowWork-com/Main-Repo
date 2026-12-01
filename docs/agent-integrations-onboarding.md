@@ -22,7 +22,8 @@ It is an engineering review checkpoint, not a new FlowWork runtime agent. It doe
 | ChatGPT | Requirements clarification, architecture discussion, and decision synthesis | Human-operated development checkpoint; not a FlowWork production runtime dependency. |
 | Codex | Issue-scoped implementation and test work | Development tool. Continue requiring a dedicated branch, CI, review, and human merge. No self-merge or deployment authority. |
 | Devin | Issue-scoped implementation that produces a reviewable branch / PR | Not integrated with FlowWork yet. Requires Devin V3 service-user setup and a deliberately scoped repository connection. |
-| Gemini | Optional alternative for the existing invoice-extraction role | A separate native Gemini Developer API adapter is implemented in this branch. It remains opt-in; staging configuration and synthetic PDF/image acceptance are still required before changing the active provider. |
+| Gemini | Optional alternative for the existing invoice-extraction role | A separate native Gemini Developer API adapter is implemented. It remains opt-in; staging configuration and synthetic PDF/image acceptance are still required before changing the active provider. |
+| Cloudflare Workers AI / Llama 4 Scout | Optional alternative for the existing invoice-extraction role | A dedicated account-scoped adapter and manual synthetic invoice API smoke test are added in this branch. It remains opt-in; staging preflight and human-approved fixture acceptance are required before selection. |
 
 The implementation deliberately does not fan every request out to every model. The selected reviewer(s) are invoked only when a maintainer manually dispatches the workflow.
 
@@ -63,6 +64,30 @@ The adapter reuses FlowWork's local PDF-to-PNG renderer and existing document-si
 This is an API-key integration only: it does not add Google sign-in, OAuth, profile access, or a new runtime role. However, invoice content is transmitted to Google's Gemini API after the user-approved execution. Use synthetic staging invoices until your organization has reviewed the applicable data-handling terms and approved the provider for the intended data.
 
 Do not set the Gemini provider secrets on production or replace the current Groq staging settings as part of this code PR. After merge, configure only the staging Edge Function secrets, redeploy the `execute-tool` function to staging, and follow [the synthetic invoice acceptance procedure](staging-invoice-extraction-acceptance.md). Record the model ID, provider observation, critical-field matches, and overall fixture result. There is no automatic fallback between Gemini and Groq: an incomplete or unsupported provider configuration fails closed.
+
+### Optional Cloudflare Workers AI invoice-extraction provider (separate from PR review)
+
+Cloudflare Workers AI hosts the vision-capable Meta Llama 4 Scout model. The FlowWork adapter pins the model ID to `@cf/meta/llama-4-scout-17b-16e-instruct` and calls the account-scoped OpenAI-compatible Chat Completions endpoint. It sends the Cloudflare token only through the Authorization Bearer header and includes `cf-aig-gateway-id: default`.
+
+For the manual synthetic API preflight, add these values to the GitHub Actions **staging environment**:
+- Variable: `CLOUDFLARE_ACCOUNT_ID`.
+- Secret: `CLOUDFLARE_API_TOKEN`, with Account → Workers AI → Read permission.
+
+Then run **Actions → Cloudflare Llama 4 Scout synthetic invoice API smoke test** on `main`. This sends only a generated, one-page fictitious PDF and checks all five critical fields, at least seven of eight total fields, the provider/model identity, and `reviewRequired: true`. It does not call Supabase, create a task, approve a task, or deploy an Edge Function.
+
+Only after the API preflight passes should you separately set the FlowWork **Staging** `execute-tool` Edge Function secrets:
+
+```sh
+FLOWWORK_INVOICE_PROVIDER=cloudflare-workers-ai
+FLOWWORK_INVOICE_BASE_URL=https://api.cloudflare.com/client/v4
+FLOWWORK_INVOICE_ACCOUNT_ID=<Cloudflare Account ID>
+FLOWWORK_INVOICE_MODEL=@cf/meta/llama-4-scout-17b-16e-instruct
+# FLOWWORK_INVOICE_API_KEY=<Cloudflare Workers AI API token>
+```
+
+The existing PDFium rendering, three-page cap, result normalizer, null/low-confidence behavior, and two-person approval gate remain unchanged. The model cannot approve extracted data, bypass human review, or execute tools. Do not set these values on production.
+
+Cloudflare's Workers AI Free plan allocates 10,000 Neurons per day per account. Requests fail after the daily allowance is exhausted; they do not automatically become paid. The account quota resets at 00:00 UTC. See [Llama 4 Scout model documentation](https://developers.cloudflare.com/workers-ai/models/llama-4-scout-17b-16e-instruct/) and [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/).
 
 ## 3. Run a review
 

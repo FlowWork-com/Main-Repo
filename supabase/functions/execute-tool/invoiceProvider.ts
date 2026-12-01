@@ -360,6 +360,7 @@ export function createCloudflareLlama4ScoutInvoiceExtractor(
         redirect: 'error',
         headers: {
           authorization: `Bearer ${config.apiKey}`,
+          'cf-aig-gateway-id': 'default',
           'content-type': 'application/json',
         },
         body: JSON.stringify({

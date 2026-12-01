@@ -104,6 +104,8 @@ jobs:
         run: node --check scripts/staging-invoice-extraction-smoke.mjs
       - name: Check Gemini invoice API smoke script
         run: deno check --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto --unstable-sloppy-imports scripts/gemini-invoice-api-smoke.ts
+      - name: Check Cloudflare Llama 4 Scout invoice API smoke script
+        run: deno check --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto --unstable-sloppy-imports scripts/cloudflare-invoice-api-smoke.ts
       - name: Check and test AI-assisted PR review script
         run: |
           node --check scripts/ai-pr-review.mjs

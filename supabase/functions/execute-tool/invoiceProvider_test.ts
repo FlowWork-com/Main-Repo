@@ -1,4 +1,5 @@
 import {
+  createCloudflareLlama4ScoutInvoiceExtractor,
   createGeminiInvoiceExtractor,
   createGroqQwenInvoiceExtractor,
   createInvoiceDocumentExtractorFromEnvironment,
@@ -87,6 +88,9 @@ const BASE_URL = 'https://api.groq.com/openai/v1';
 const MODEL = 'qwen/qwen3.8-27b';
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_MODEL = 'gemini-3.8-flash';
+const CLOUDFLARE_BASE_URL = 'https://api.cloudflare.com/client/v4';
+const CLOUDFLARE_ACCOUNT_ID = '0123456789abcdef0123456789abcdef';
+const CLOUDFLARE_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
 
 Deno.test('Groq invoice extractor converts all PDF pages to PNG image parts', async () => {
   let requestUrl = '';
@@ -310,7 +314,104 @@ Deno.test('Gemini rate limits are classified without surfacing provider response
   assertEquals(JSON.stringify(observations).includes('gemini-server-only-test-key'), false);
 });
 
-Deno.test('invoice environment factory enables only the explicitly configured Groq or Gemini adapter', () => {
+
+Deno.test('Cloudflare Llama 4 Scout invoice extractor sends PDF pages as image_url parts', async () => {
+  let requestUrl = '';
+  let requestHeaders: Record<string, string> = {};
+  let requestBody: Record<string, unknown> = {};
+  const observations: unknown[] = [];
+  const extractor = createCloudflareLlama4ScoutInvoiceExtractor({
+    baseUrl: CLOUDFLARE_BASE_URL,
+    accountId: CLOUDFLARE_ACCOUNT_ID,
+    modelName: CLOUDFLARE_MODEL,
+    apiKey: 'cloudflare-server-only-test-token',
+    fetcher: async (input, init) => {
+      requestUrl = String(input);
+      requestHeaders = Object.fromEntries(new Headers(init?.headers).entries());
+      requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({
+          invoiceNumber: { value: 'SYNTH-INV-0001', confidence: 0.99 },
+        }) } }],
+        usage: { prompt_tokens: 150, completion_tokens: 25, total_tokens: 175 },
+      });
+    },
+  });
+  const result = await extractor(makePdf(2), undefined, (observation) => { observations.push(observation); });
+  assertEquals(requestUrl, CLOUDFLARE_BASE_URL + '/accounts/' + CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions');
+  assertEquals(requestHeaders['authorization'], 'Bearer cloudflare-server-only-test-token');
+  assertEquals(requestUrl.includes('cloudflare-server-only-test-token'), false);
+  assertEquals(requestBody['model'], CLOUDFLARE_MODEL);
+  assertEquals(requestBody['max_tokens'], 1800);
+  assertEquals(requestBody['temperature'], 0.1);
+  assertEquals(requestBody['response_format'], { type: 'json_object' });
+  const messages = requestBody['messages'] as Array<{ content: Array<Record<string, unknown>> }>;
+  const imageParts = messages[1]?.content.filter((part) => part['type'] === 'image_url') ?? [];
+  assertEquals(imageParts.length, 2);
+  for (const part of imageParts) {
+    const imageUrl = part['image_url'] as { url: string; detail?: string };
+    assertStartsWith(imageUrl.url, 'data:image/png;base64,');
+    assertEquals(imageUrl.detail, undefined);
+    const png = Uint8Array.from(atob(imageUrl.url.slice('data:image/png;base64,'.length)), (char) => char.charCodeAt(0));
+    assertEquals(Array.from(png.slice(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
+  }
+  assertEquals((result as Record<string, unknown>)['invoiceNumber'], { value: 'SYNTH-INV-0001', confidence: 0.99 });
+  assertEquals(observations.length, 1);
+  const metric = observations[0] as Record<string, unknown>;
+  assertEquals(metric.stage, 'invoice_extraction');
+  assertEquals(metric.providerId, 'api.cloudflare.com');
+  assertEquals(metric.modelId, CLOUDFLARE_MODEL);
+  assertEquals(metric.outcome, 'succeeded');
+  assertEquals(metric.inputTokens, 150);
+  assertEquals(metric.outputTokens, 25);
+  assertEquals(metric.totalTokens, 175);
+  assertEquals(JSON.stringify(observations).includes('cloudflare-server-only-test-token'), false);
+});
+
+Deno.test('Cloudflare Llama 4 Scout invoice extractor sends JPEGs using the original MIME type', async () => {
+  let requestBody: Record<string, unknown> = {};
+  const extractor = createCloudflareLlama4ScoutInvoiceExtractor({
+    baseUrl: CLOUDFLARE_BASE_URL,
+    accountId: CLOUDFLARE_ACCOUNT_ID,
+    modelName: CLOUDFLARE_MODEL,
+    apiKey: 'cloudflare-server-only-test-token',
+    fetcher: async (_input, init) => {
+      requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json({ choices: [{ message: { content: '{"invoiceNumber":{"value":null,"confidence":0}}' } }] });
+    },
+  });
+  await extractor(makeImage());
+  const messages = requestBody['messages'] as Array<{ content: Array<Record<string, unknown>> }>;
+  const imagePart = messages[1]?.content.find((part) => part['type'] === 'image_url');
+  assert(imagePart, 'Expected a Cloudflare image_url part.');
+  const url = (imagePart['image_url'] as { url: string }).url;
+  assertStartsWith(url, 'data:image/jpeg;base64,');
+  assertEquals(atob(url.slice('data:image/jpeg;base64,'.length)), String.fromCharCode(0xff, 0xd8, 0xff, 0xd9));
+});
+
+Deno.test('Cloudflare rate limits do not expose provider bodies or API tokens', async () => {
+  const observations: unknown[] = [];
+  const extractor = createCloudflareLlama4ScoutInvoiceExtractor({
+    baseUrl: CLOUDFLARE_BASE_URL,
+    accountId: CLOUDFLARE_ACCOUNT_ID,
+    modelName: CLOUDFLARE_MODEL,
+    apiKey: 'cloudflare-server-only-test-token',
+    fetcher: async () => new Response('private Cloudflare provider response', { status: 429 }),
+  });
+  let errorMessage = '';
+  try {
+    await extractor(makeImage(), undefined, (observation) => { observations.push(observation); });
+  } catch (error) {
+    errorMessage = error instanceof Error ? error.message : '';
+  }
+  assertEquals(errorMessage, 'Invoice provider is rate limited.');
+  const metric = observations[0] as Record<string, unknown>;
+  assertEquals(metric.failureCategory, 'rate_limited');
+  assertEquals(JSON.stringify(observations).includes('private Cloudflare provider response'), false);
+  assertEquals(JSON.stringify(observations).includes('cloudflare-server-only-test-token'), false);
+});
+
+Deno.test('invoice environment factory enables only the explicitly configured Groq, Gemini, or Cloudflare adapter', () => {
   const validGroq = {
     FLOWWORK_INVOICE_PROVIDER: 'groq-qwen-vision',
     FLOWWORK_INVOICE_BASE_URL: BASE_URL,
@@ -323,8 +424,16 @@ Deno.test('invoice environment factory enables only the explicitly configured Gr
     FLOWWORK_INVOICE_MODEL: GEMINI_MODEL,
     FLOWWORK_INVOICE_API_KEY: 'gemini-test-key',
   };
+  const validCloudflare = {
+    FLOWWORK_INVOICE_PROVIDER: 'cloudflare-workers-ai',
+    FLOWWORK_INVOICE_BASE_URL: CLOUDFLARE_BASE_URL,
+    FLOWWORK_INVOICE_ACCOUNT_ID: CLOUDFLARE_ACCOUNT_ID,
+    FLOWWORK_INVOICE_MODEL: CLOUDFLARE_MODEL,
+    FLOWWORK_INVOICE_API_KEY: 'cloudflare-test-token',
+  };
   assertEquals(typeof createInvoiceDocumentExtractorFromEnvironment(validGroq), 'function');
   assertEquals(typeof createInvoiceDocumentExtractorFromEnvironment(validGemini), 'function');
+  assertEquals(typeof createInvoiceDocumentExtractorFromEnvironment(validCloudflare), 'function');
   assertEquals(createInvoiceDocumentExtractorFromEnvironment({
     ...validGroq,
     FLOWWORK_INVOICE_PROVIDER: 'openai-compatible',
@@ -344,6 +453,22 @@ Deno.test('invoice environment factory enables only the explicitly configured Gr
   assertEquals(createInvoiceDocumentExtractorFromEnvironment({
     ...validGroq,
     FLOWWORK_INVOICE_MODEL: 'openai/gpt-oss-120b',
+  }), undefined);
+  assertEquals(createInvoiceDocumentExtractorFromEnvironment({
+    ...validCloudflare,
+    FLOWWORK_INVOICE_ACCOUNT_ID: 'bad-account-id',
+  }), undefined);
+  assertEquals(createInvoiceDocumentExtractorFromEnvironment({
+    ...validCloudflare,
+    FLOWWORK_INVOICE_ACCOUNT_ID: undefined,
+  }), undefined);
+  assertEquals(createInvoiceDocumentExtractorFromEnvironment({
+    ...validCloudflare,
+    FLOWWORK_INVOICE_MODEL: '@cf/another/model',
+  }), undefined);
+  assertEquals(createInvoiceDocumentExtractorFromEnvironment({
+    ...validCloudflare,
+    FLOWWORK_INVOICE_BASE_URL: 'https://attacker.example/client/v4',
   }), undefined);
 });
 

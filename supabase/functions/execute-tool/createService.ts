@@ -25,6 +25,7 @@ export function createServerToolExecutionService(
     createInvoiceDocumentExtractorFromEnvironment({
       FLOWWORK_INVOICE_PROVIDER: Deno.env.get('FLOWWORK_INVOICE_PROVIDER'),
       FLOWWORK_INVOICE_BASE_URL: Deno.env.get('FLOWWORK_INVOICE_BASE_URL'),
+      FLOWWORK_INVOICE_ACCOUNT_ID: Deno.env.get('FLOWWORK_INVOICE_ACCOUNT_ID'),
       FLOWWORK_INVOICE_MODEL: Deno.env.get('FLOWWORK_INVOICE_MODEL'),
       FLOWWORK_INVOICE_API_KEY: Deno.env.get('FLOWWORK_INVOICE_API_KEY'),
     }),

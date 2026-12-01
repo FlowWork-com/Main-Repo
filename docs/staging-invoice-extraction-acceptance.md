@@ -25,13 +25,39 @@ FLOWWORK_INVOICE_MODEL=gemini-3.8-flash
 Then continue with the existing two-person approval procedure below. Verify the resulting `provider_call_metrics` entry identifies `generativelanguage.googleapis.com` and the selected Gemini model. A successful API preflight alone is not a staging end-to-end acceptance result.
 
 
+## Cloudflare Workers AI-specific preflight (live API and adapter check)
+
+Before changing the staging Edge Function provider, run **Actions → Cloudflare Llama 4 Scout synthetic invoice API smoke test** from `main`:
+
+1. In the GitHub Actions **staging environment**, add `CLOUDFLARE_ACCOUNT_ID` as an environment variable and `CLOUDFLARE_API_TOKEN` as an environment secret. The token should have **Account → Workers AI → Read** permission. Do not paste it into chat or commit it.
+2. Run the manual workflow. It is pinned to `@cf/meta/llama-4-scout-17b-16e-instruct`; no model input is exposed.
+3. The workflow sends a generated one-page fictitious PDF through FlowWork's exact `createCloudflareLlama4ScoutInvoiceExtractor` adapter, locally renders it with PDFium, and normalizes the returned result using FlowWork's invoice normalizer.
+4. Acceptance requires all five critical fields (invoice number, date, vendor, currency, and grand total), at least 7 of 8 total fields, successful provider identification as `api.cloudflare.com`, and `reviewRequired: true`.
+
+This is an **API/adapter preflight only**. It does not connect to Supabase, create a task, approve an operation, or deploy an Edge Function. It sends only the generated synthetic fixture to Cloudflare. Do not use real invoices with this workflow.
+
+For the actual FlowWork staging test, separately set the Staging `execute-tool` Edge Function secrets to the Cloudflare profile below and deploy only that function to Staging. The GitHub Actions `CLOUDFLARE_API_TOKEN` secret and the Supabase Edge Function `FLOWWORK_INVOICE_API_KEY` secret are stored separately; set each through its respective secret manager.
+
+```sh
+FLOWWORK_INVOICE_PROVIDER=cloudflare-workers-ai
+FLOWWORK_INVOICE_BASE_URL=https://api.cloudflare.com/client/v4
+FLOWWORK_INVOICE_ACCOUNT_ID=<Cloudflare Account ID>
+FLOWWORK_INVOICE_MODEL=@cf/meta/llama-4-scout-17b-16e-instruct
+# FLOWWORK_INVOICE_API_KEY=<Cloudflare Workers AI API token>
+```
+
+The adapter sends the token only in the Authorization Bearer header and sets `cf-aig-gateway-id: default`, as required for Workers AI requests through this endpoint. The Account ID is validated as 32 hexadecimal characters and the model ID is fixed. Continue with the existing two-person approval procedure below. For Cloudflare, the expected provider metric ID is `api.cloudflare.com` and the model ID is `@cf/meta/llama-4-scout-17b-16e-instruct`.
+
+Cloudflare Workers AI provides a 10,000-Neuron daily free allocation; requests fail after the free-plan allowance is exhausted and do not automatically become paid. The quota is shared by the account and resets at 00:00 UTC. See [Llama 4 Scout model details](https://developers.cloudflare.com/workers-ai/models/llama-4-scout-17b-16e-instruct/) and [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/).
+
 ## Preconditions
 
 1. Deploy the current `main` revision of `execute-tool` to the dedicated FlowWork Staging project.
 2. In **Supabase → Edge Functions → Secrets** for FlowWork Staging, configure exactly one invoice profile, independently of the Groq planner/FinNLP reviewer:
    - **Existing Groq profile:** `FLOWWORK_INVOICE_PROVIDER=groq-qwen-vision`, `FLOWWORK_INVOICE_BASE_URL=https://api.groq.com/openai/v1`, `FLOWWORK_INVOICE_MODEL=qwen/qwen3.8-27b`, and the invoice-role `FLOWWORK_INVOICE_API_KEY` set to a server-side Groq key.
    - **Gemini profile:** `FLOWWORK_INVOICE_PROVIDER=gemini-native`, `FLOWWORK_INVOICE_BASE_URL=https://generativelanguage.googleapis.com/v1beta`, `FLOWWORK_INVOICE_MODEL=gemini-3.8-flash`, and the invoice-role `FLOWWORK_INVOICE_API_KEY` set to a Gemini Developer API key.
-3. The invoice adapter renders every PDF page locally with PDFium WebAssembly. Groq receives PNG `image_url` parts; Gemini receives native `inlineData` parts. JPEG/PNG attachments retain their MIME types. The existing size and three-page PDF limits remain enforced. This is a dedicated invoice profile; it does not inherit planner/FinNLP configuration.
+   - **Cloudflare Workers AI profile:** `FLOWWORK_INVOICE_PROVIDER=cloudflare-workers-ai`, `FLOWWORK_INVOICE_BASE_URL=https://api.cloudflare.com/client/v4`, `FLOWWORK_INVOICE_ACCOUNT_ID=<Cloudflare Account ID>`, `FLOWWORK_INVOICE_MODEL=@cf/meta/llama-4-scout-17b-16e-instruct`, and the invoice-role `FLOWWORK_INVOICE_API_KEY` set to a Cloudflare Workers AI API token.
+3. The invoice adapter renders every PDF page locally with PDFium WebAssembly. Groq and Cloudflare Workers AI receive PNG `image_url` parts; Gemini receives native `inlineData` parts. JPEG/PNG attachments retain their MIME types. The existing size and three-page PDF limits remain enforced. This is a dedicated invoice profile; it does not inherit planner/FinNLP configuration.
 4. Configure the GitHub Actions `staging` environment:
    - Variable `STAGING_SUPABASE_PROJECT_REF`
    - Secrets `STAGING_SUPABASE_URL`, `STAGING_SUPABASE_ANON_KEY`
@@ -129,3 +155,6 @@ order by occurred_at desc;
 Record the exact staging project ref, tested `execute-tool` revision, preparation workflow run URL, task ID, provider/model ID, outcome, duration, and any usage/cost values the provider actually returned. Do not infer missing usage/cost. Do not copy credentials, raw invoice content, or raw provider responses into the audit.
 
 A live PDF pass does not certify JPEG/PNG accuracy across a representative corpus, invoice accuracy across a representative corpus, provider availability under load, model production status, or production readiness. Keep Phase 9 open until all other acceptance and owner-sign-off items are addressed.
+
+
+For Cloudflare Workers AI, the provider metric should show provider ID `api.cloudflare.com` and model ID `@cf/meta/llama-4-scout-17b-16e-instruct`. The request uses `cf-aig-gateway-id: default` and a Workers AI Read-scoped token.

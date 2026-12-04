@@ -1,3 +1,4 @@
+import { FINNLP_AGENT_CONTRACT } from "./finnlpAgentContract.ts";
 import { analyzeFinancialArithmetic, type DeterministicFinancialChecks } from './finnlpArithmetic.ts';
 import {
   isCredentialLikeString,
@@ -16,7 +17,7 @@ import {
 export const FINNLP_FINANCIAL_REVIEW_TOOL_ID = 'finnlp-financial-review';
 export const FINNLP_FINANCIAL_REVIEW_TOOL_VERSION = '1.0.0';
 export const FINNLP_FINANCIAL_REVIEW_DESCRIPTION =
-  'Use FinNLP as a specialist financial-language verifier for a claim or another agent’s draft answer. It decodes ambiguous terms, separates facts from assumptions, reports source support or contradictions, and returns follow-up questions and a handoff for the main agent. Optionally retrieves bounded Finnhub company-news evidence for a ticker and date range. Advisory only: it is not the main planner, financial advice, trade execution, or approval to act.';
+  'Use FinNLP as FlowWork’s core specialist financial-language agent for a claim or another agent’s draft answer. It decodes ambiguous terms, separates facts from assumptions, reports source support or contradictions, and returns follow-up questions and a structured handoff for the main planner. In the planning workflow it runs after the initial planner draft and supports at most one bounded planner refinement. Optionally retrieves bounded Finnhub company-news evidence for a ticker and date range. Advisory only: it is not the primary planner, financial advice, trade execution, or approval to act.';
 
 const maxInputBytes = 16_384;
 const maxUserEvidence = 5;
@@ -93,8 +94,8 @@ interface FinnlpFinancialAmbiguity {
 }
 
 export interface FinnlpFinancialReviewOutput {
-  readonly reviewer: 'FinNLP financial verification sidecar';
-  readonly role: 'specialist_verifier_not_primary_agent';
+  readonly reviewer: typeof FINNLP_AGENT_CONTRACT.reviewer;
+  readonly role: typeof FINNLP_AGENT_CONTRACT.role;
   readonly deterministicChecks?: DeterministicFinancialChecks;
   readonly reviewStatus: ReviewStatus;
   readonly decodedMeaning: string;
@@ -600,8 +601,8 @@ export function normalizeFinnlpFinancialReview(
   ].filter(Boolean).join(' ');
 
   return {
-    reviewer: 'FinNLP financial verification sidecar',
-    role: 'specialist_verifier_not_primary_agent',
+    reviewer: FINNLP_AGENT_CONTRACT.reviewer,
+    role: FINNLP_AGENT_CONTRACT.role,
     reviewStatus,
     decodedMeaning,
     assessmentSummary,

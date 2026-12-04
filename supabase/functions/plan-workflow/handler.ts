@@ -137,7 +137,7 @@ export function createPlanWorkflowHandler<Context>(
 
     const registry = new ToolRegistry();
     for (const tool of createMvpTools({ async getTaskFileMetadata() { return null; } })) {
-      // FinNLP is a background reviewer, not a planner-selectable execution step.
+      // FinNLP is a core workflow agent stage, not a planner-selectable execution step.
       // Keep its registered executor available to execute-tool, but do not expose it
       // in the planner catalog or allow the model to schedule it as a normal tool.
       if (tool.id === FINNLP_FINANCIAL_REVIEW_TOOL_ID) continue;
@@ -246,7 +246,7 @@ async function applyFinnlpReviewAndRefinePlan<Context>(
 ): Promise<WorkflowPlan> {
   if (!dependencies.financialReviewer) {
     return appendPlanLimitations(initialPlan, [
-      'FinNLP sidecar is not configured; financial language and claims were not reviewed by the specialist verifier.',
+      'FinNLP core agent is not configured; the initial planner draft was retained without specialist feedback or financial verification.',
     ]);
   }
 
@@ -258,7 +258,7 @@ async function applyFinnlpReviewAndRefinePlan<Context>(
   ].join('\n').slice(0, 3_500);
   if (isCredentialLikeString(goal) || isCredentialLikeString(draftAnswer)) {
     return appendPlanLimitations(initialPlan, [
-      'FinNLP review was skipped because credential-like text was detected; no specialist review or financial verification was performed.',
+      'FinNLP core-agent review was skipped because credential-like text was detected; no specialist feedback or financial verification was performed.',
     ]);
   }
 
@@ -278,13 +278,13 @@ async function applyFinnlpReviewAndRefinePlan<Context>(
   } catch {
     dependencies.logFailure?.('FINNLP_REVIEW_UNAVAILABLE');
     return appendPlanLimitations(initialPlan, [
-      'FinNLP sidecar could not complete its review; the original plan was retained without specialist feedback and no financial verification was performed.',
+      'FinNLP core agent could not complete its review; the original plan was retained without specialist feedback and no financial verification was performed.',
     ]);
   }
   if (!review) {
     dependencies.logFailure?.('FINNLP_REVIEW_INVALID');
     return appendPlanLimitations(initialPlan, [
-      'FinNLP sidecar returned an invalid review; the original plan was retained and no financial verification was performed.',
+      'FinNLP core agent returned an invalid review; the original plan was retained and no financial verification was performed.',
     ]);
   }
 

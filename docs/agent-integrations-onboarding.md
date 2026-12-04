@@ -14,7 +14,7 @@ It is an engineering review checkpoint, not a new FlowWork runtime agent. It doe
 | Provider / tool | Intended checkpoint | Current state |
 |---|---|---|
 | Groq | Existing main planner | Existing model-backed role; staging configuration and release acceptance remain governed by the AI roster and Phase 9 gates. |
-| Groq / Qwen | Existing FinNLP financial verifier | Existing model-backed sidecar; remains advisory, bounded, and non-authoritative. |
+| Groq / Qwen | Existing FinNLP financial verifier | Existing model-backed core specialist stage; remains advisory, bounded, and non-authoritative. |
 | Groq / Qwen vision | Existing invoice document extractor | Dedicated adapter exists in the repository. Live synthetic invoice acceptance and preview-model risk remain open. |
 | Groq | Independent review of selected PR diffs using the existing Groq account | Manual review option added. Requires GROQ_API_KEY in repository Actions secrets. Uses the Groq OpenAI-compatible Chat Completions API. |
 | Claude | Independent review of selected high-impact PR diffs | Manual review workflow added in this branch. Requires ANTHROPIC_API_KEY and a successful manual test after merge. |
@@ -131,7 +131,7 @@ The AI reviewer is advisory. It does not run the project's CI, inspect live secr
 4. **Codex development integration:** retain the current dedicated-branch coding workflow. A later SDK/app-server integration should preserve explicit approval events and keep the agent separate from repository merge/deployment authority.
 5. **Runtime model expansion:** only consider additional providers for existing planner, FinNLP reviewer, or invoice extractor checkpoints after provider-specific request/response adapters, schema validation, compatibility tests, synthetic evaluations, latency/cost observations, and staging acceptance exist.
 
-Do not turn this into a model-voting loop. The primary planner remains the plan owner; FinNLP remains the specialist verifier; the server remains authoritative for tool allowlists, authorization, human approvals, execution state, recovery, and evidence.
+Do not turn this into a model-voting loop. The primary planner remains the plan owner; FinNLP remains the core specialist reviewer; the server remains authoritative for tool allowlists, authorization, human approvals, execution state, recovery, and evidence.
 
 ## 6. Relationship to Phase 9
 

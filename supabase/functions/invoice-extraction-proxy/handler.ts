@@ -162,11 +162,14 @@ export function createInvoiceExtractionProxyHandler(
   };
 }
 
-async function readBoundedText(request: Request, limit: number): Promise<string> {
-  const declaredLength = Number(request.headers.get("content-length") ?? 0);
+async function readBoundedText(
+  source: { readonly body: ReadableStream<Uint8Array> | null; readonly headers: Headers },
+  limit: number,
+): Promise<string> {
+  const declaredLength = Number(source.headers.get("content-length") ?? 0);
   if (Number.isFinite(declaredLength) && declaredLength > limit) throw new Error("too large");
-  if (!request.body) throw new Error("empty");
-  const reader = request.body.getReader();
+  if (!source.body) throw new Error("empty");
+  const reader = source.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {

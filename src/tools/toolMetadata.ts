@@ -84,7 +84,7 @@ export const MVP_TOOL_UI_METADATA: readonly ToolUiMetadata[] = [
   {
     id: 'finnlp-financial-review',
     name: 'FinNLP financial review',
-    description: 'Use FinNLP as a specialist financial-language verifier for a claim or another agent’s draft answer. It decodes ambiguous terms, separates facts from assumptions, reports source support or contradictions, and returns follow-up questions and a handoff for the main agent. Optionally retrieves bounded Finnhub company-news evidence for a ticker and date range. Advisory only: it is not the main planner, financial advice, trade execution, or approval to act.',
+    description: 'Use FinNLP as FlowWork’s core specialist financial-language agent for a claim or another agent’s draft answer. It decodes ambiguous terms, separates facts from assumptions, reports source support or contradictions, and returns follow-up questions and a structured handoff for the main planner. In the planning workflow it runs after the initial planner draft and supports at most one bounded planner refinement. Optionally retrieves bounded Finnhub company-news evidence for a ticker and date range. Advisory only: it is not the primary planner, financial advice, trade execution, or approval to act.',
     version: '1.0.0',
     exampleInput: {
       claim: 'Revenue increased 8% year over year.',

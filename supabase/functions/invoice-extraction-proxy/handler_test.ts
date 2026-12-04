@@ -85,14 +85,14 @@ Deno.test("rejects malformed image data before making a provider request", async
   assertEquals(calls, 0);
 });
 
-Deno.test("maps a provider timeout to a safe 504", async () => {
-  const fetcher: typeof fetch = async () => { throw new DOMException("timeout", "AbortError"); };
+Deno.test("maps an upstream network failure to a safe 502", async () => {
+  const fetcher: typeof fetch = async () => { throw new TypeError("private upstream detail"); };
   const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
   const response = await handler(new Request("https://proxy.test/", {
     method: "POST",
     headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
     body: JSON.stringify(input),
   }));
-  assertEquals(response.status, 504);
+  assertEquals(response.status, 502);
   assertEquals((await response.json()).error, "PROVIDER_NETWORK_ERROR");
 });

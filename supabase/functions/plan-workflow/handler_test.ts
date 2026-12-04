@@ -442,7 +442,7 @@ Deno.test('deterministic financial findings are applied when the main planner re
   assertEquals(plan.steps.some((step) => step.toolId === 'finnlp-financial-review'), false);
 });
 
-Deno.test('financial planning explicitly records when the FinNLP sidecar is not configured', async () => {
+Deno.test('financial planning explicitly records when the FinNLP core agent is not configured', async () => {
   const handler = createPlanWorkflowHandler({
     origins: new Set(),
     plannerEnvironment: {
@@ -466,7 +466,7 @@ Deno.test('financial planning explicitly records when the FinNLP sidecar is not 
   assertEquals(response.status, 200);
   const body = await response.json();
   assertEquals(
-    body.plan.limitations.some((item: string) => item.includes('FinNLP sidecar is not configured')),
+    body.plan.limitations.some((item: string) => item.includes('FinNLP core agent is not configured')),
     true,
   );
 });

@@ -120,6 +120,8 @@ jobs:
       - name: Check and test the Edge Function
         run: |
           deno check --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto --unstable-sloppy-imports supabase/functions/execute-tool/index.ts
+          deno check --node-modules-dir=auto supabase/functions/invoice-extraction-proxy/index.ts
+          deno test --node-modules-dir=auto supabase/functions/invoice-extraction-proxy/handler_test.ts
           deno test --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto --unstable-sloppy-imports supabase/functions/execute-tool/handler_test.ts
           deno test --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto --unstable-sloppy-imports supabase/functions/execute-tool/invoiceProvider_test.ts
           deno run --node-modules-dir=auto --unstable-sloppy-imports supabase/functions/execute-tool/xlsxReader_smoke.ts
@@ -142,6 +144,7 @@ jobs:
         run: |
           deno check --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto supabase/functions/execute-tool/index.ts
           deno check --node-modules-dir=auto supabase/functions/plan-workflow/index.ts
+          deno check --node-modules-dir=auto supabase/functions/invoice-extraction-proxy/index.ts
           deno check --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto supabase/functions/advance-plan-run/index.ts
           deno check --node-modules-dir=auto supabase/functions/finnlp-integration/index.ts
 

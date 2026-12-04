@@ -8,6 +8,7 @@ const entrypoints = [
   'supabase/functions/execute-tool/index.ts',
   'supabase/functions/advance-plan-run/index.ts',
   'supabase/functions/finnlp-integration/index.ts',
+  'supabase/functions/invoice-extraction-proxy/index.ts',
 ];
 
 const importPattern = /\b(?:from\s*|import\s*(?:\(\s*)?)['"]([^'"]+)['"]/g;

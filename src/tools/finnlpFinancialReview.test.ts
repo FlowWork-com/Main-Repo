@@ -45,7 +45,7 @@ function reviewResult(sourceIds: string[] = ['provided-1']) {
   };
 }
 
-describe('FinNLP financial review sidecar', () => {
+describe('FinNLP core financial agent', () => {
   it('validates the narrow input contract and rejects arbitrary URLs or keys', () => {
     expect(isFinnlpFinancialReviewInput(validInput)).toBe(true);
     expect(isFinnlpFinancialReviewInput({ ...validInput, endpoint: 'https://attacker.test' })).toBe(false);
@@ -100,8 +100,8 @@ describe('FinNLP financial review sidecar', () => {
     expect(result.success).toBe(true);
     if (result.success) {
       expect(result.output).toMatchObject({
-        reviewer: 'FinNLP financial verification sidecar',
-        role: 'specialist_verifier_not_primary_agent',
+        reviewer: 'FinNLP core financial agent',
+        role: 'core_financial_agent',
         reviewStatus: 'insufficient_evidence',
         requiresHumanReview: true,
         financialAdvice: false,

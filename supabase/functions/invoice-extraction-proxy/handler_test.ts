@@ -10,10 +10,43 @@ const environment = {
   FLOWWORK_INVOICE_BASE_URL: "https://api.cloudflare.com/client/v4",
 };
 const input = {
-  text: "Invoice # 123\nTotal ₹1,200",
+  text: "Invoice # 123\nVendor: Synthetic Supply\nDescription: Office stationery\nDate: 2026-11-01\nCurrency: INR\nTotal ₹1,200",
   images: ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2Q=="],
-  instructions: "Extract invoice fields exactly.",
+  instructions: "Extract invoice fields exactly. Do not guess missing values.",
 };
+
+function textAnswer(value: string, state: string) {
+  const start = state.indexOf(value);
+  return { type: "text", p_null: 0.001, confidence: 0.999, span: [start, start + value.length], value };
+}
+function scalarAnswer(type: string, value: unknown) {
+  return { type, p_null: 0.001, confidence: 0.999, value };
+}
+function clairicEnvelope(state: string) {
+  return {
+    success: true,
+    result: {
+      model: "clairic-27b",
+      truncated: false,
+      answers: {
+        invoiceNumber: textAnswer("123", state),
+        date: scalarAnswer("date", "2026-11-01"),
+        vendor: textAnswer("Synthetic Supply", state),
+        description: textAnswer("Office stationery", state),
+        quantity: scalarAnswer("number", 3),
+        unitRate: scalarAnswer("number", 400),
+        billedTo: { type: "text", p_null: 1, value: null },
+        dueDate: scalarAnswer("date", null),
+        amount: scalarAnswer("number", 1200),
+        currency: textAnswer("INR", state),
+        subtotal: scalarAnswer("number", 1000),
+        gstAmount: scalarAnswer("number", 200),
+        status: scalarAnswer("enum", "pending"),
+      },
+      usage: { passes: 6 },
+    },
+  };
+}
 
 Deno.test("rejects callers without the proxy token", async () => {
   const handler = createInvoiceExtractionProxyHandler(environment);
@@ -26,7 +59,7 @@ Deno.test("rejects callers without the proxy token", async () => {
   assertEquals((await response.json()).error, "UNAUTHORIZED");
 });
 
-Deno.test("calls Cloudflare from the Supabase Edge Function and returns only parsed invoice JSON", async () => {
+Deno.test("uses Clairic typed extraction and returns only normalized invoice fields", async () => {
   let capturedUrl = "";
   let capturedHeaders = new Headers();
   let capturedBody: Record<string, unknown> = {};
@@ -35,9 +68,7 @@ Deno.test("calls Cloudflare from the Supabase Edge Function and returns only par
     capturedUrl = String(inputValue);
     capturedHeaders = new Headers(init?.headers);
     capturedBody = JSON.parse(String(init?.body));
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ invoiceNumber: "123", amount: 1200 }) } }],
-    });
+    return Response.json(clairicEnvelope(String(capturedBody.state)));
   };
   const handler = createInvoiceExtractionProxyHandler(environment, fetcher, (entry) => logs.push(entry));
   const response = await handler(new Request("https://proxy.test/", {
@@ -46,12 +77,55 @@ Deno.test("calls Cloudflare from the Supabase Edge Function and returns only par
     body: JSON.stringify(input),
   }));
   assertEquals(response.status, 200);
-  assertEquals(await response.json(), { invoiceNumber: "123", amount: 1200 });
-  assertEquals(capturedUrl, "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions");
+  assertEquals(await response.json(), {
+    invoiceNumber: "123",
+    date: "2026-11-01",
+    vendor: "Synthetic Supply",
+    description: "Office stationery",
+    quantity: 3,
+    unitRate: 400,
+    billedTo: null,
+    dueDate: null,
+    amount: 1200,
+    currency: "INR",
+    subtotal: 1000,
+    gstAmount: 200,
+    status: "pending",
+  });
+  assertEquals(capturedUrl, "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/run/@cf/cloudflare/clairic");
   assertEquals(capturedHeaders.get("authorization"), "Bearer cloudflare-test-token");
-  assertEquals(capturedHeaders.get("cf-aig-gateway-id"), "default");
-  assertEquals(capturedBody.model, "@cf/meta/llama-4-scout-17b-16e-instruct");
+  assertEquals(capturedBody.model, "clairic");
+  assertEquals(capturedBody.images, input.images);
+  const fields = capturedBody.fields as Record<string, Record<string, unknown>>;
+  assertEquals(fields["amount"]?.["source_only"], true);
+  assertEquals(fields["date"]?.["source_only"], true);
+  assertEquals((fields["status"]?.["enum"] as string[]).join(","), "pending,approved,paid");
   assertEquals(logs.length, 0);
+});
+
+Deno.test("falls back to Llama 4 Scout only when the Clairic model is unavailable", async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const url = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url, body });
+    if (url.includes("/ai/run/")) return new Response("model unavailable", { status: 404 });
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify({ invoiceNumber: "123", amount: 1200 }) } }],
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+  assertEquals(response.status, 200);
+  assertEquals(await response.json(), { invoiceNumber: "123", amount: 1200 });
+  assertEquals(calls.length, 2);
+  assertEquals(calls[0]?.body.model, "clairic");
+  assertEquals(calls[1]?.body.model, "@cf/meta/llama-4-scout-17b-16e-instruct");
+  assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
 });
 
 Deno.test("does not log prompts, image data, or either token after provider failures", async () => {
@@ -95,4 +169,26 @@ Deno.test("maps an upstream network failure to a safe 502", async () => {
   }));
   assertEquals(response.status, 502);
   assertEquals((await response.json()).error, "PROVIDER_NETWORK_ERROR");
+});
+
+Deno.test("does not use uncertain values or calculated typed values from Clairic", async () => {
+  const fetcher: typeof fetch = async (_inputValue, init) => {
+    const body = JSON.parse(String(init?.body));
+    const envelope = clairicEnvelope(String(body.state));
+    envelope.result.answers.amount = { type: "number", p_null: 0.9, confidence: 0.1, value: 1200 };
+    envelope.result.answers.quantity = { type: "number", p_null: 0.001, confidence: 0.99, value: "3" };
+    envelope.result.answers.date = { type: "date", p_null: 0.001, confidence: 0.999, value: "2026-02-30" };
+    return Response.json(envelope);
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(result.amount, null);
+  assertEquals(result.quantity, null);
+  assertEquals(result.date, null);
 });

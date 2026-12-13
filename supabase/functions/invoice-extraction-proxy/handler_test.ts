@@ -10,7 +10,7 @@ const environment = {
   FLOWWORK_INVOICE_BASE_URL: "https://api.cloudflare.com/client/v4",
 };
 const input = {
-  text: "Invoice # 123\nVendor: Synthetic Supply\nDescription: Office stationery\nDate: 2026-11-01\nTotal ₹1,200",
+  text: "Invoice # 123\nVendor: Synthetic Supply\nDescription: Office stationery\nDate: 2026-11-01\nCurrency: INR\nTotal ₹1,200",
   images: ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2Q=="],
   instructions: "Extract invoice fields exactly. Do not guess missing values.",
 };
@@ -177,7 +177,7 @@ Deno.test("does not use uncertain values or calculated typed values from Clairic
     const envelope = clairicEnvelope(String(body.state));
     envelope.result.answers.amount = { type: "number", p_null: 0.9, confidence: 0.1, value: 1200 };
     envelope.result.answers.quantity = { type: "number", p_null: 0.001, confidence: 0.99, value: "3" };
-    envelope.result.answers.date = { type: "date", p_null: 0.001, value: "2026-02-30" };
+    envelope.result.answers.date = { type: "date", p_null: 0.001, confidence: 0.999, value: "2026-02-30" };
     return Response.json(envelope);
   };
   const handler = createInvoiceExtractionProxyHandler(environment, fetcher);

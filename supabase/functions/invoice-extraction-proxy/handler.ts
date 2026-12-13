@@ -254,6 +254,7 @@ export function createInvoiceExtractionProxyHandler(
             primaryModel: CLAIRIC_MODEL_ID,
             fallbackModel: LEGACY_MODEL_ID,
             reason,
+            clairicDurationMs: Math.max(0, Math.round((fallbackStartedAt - startedAt) * 10) / 10),
             fallbackDurationMs: Math.max(0, Math.round((performance.now() - fallbackStartedAt) * 10) / 10),
             textChars: input.text.length,
             imageCount: input.images.length,
@@ -298,6 +299,7 @@ export function createInvoiceExtractionProxyHandler(
         if (response.status === 401 || response.status === 403) return fail(502, "PROVIDER_UNAUTHORIZED");
         if (CLAIRIC_FALLBACK_STATUSES.has(response.status)) {
           clearTimeout(timeout);
+          httpStatus = undefined;
           return await fallbackToLlama("clairic_http_" + response.status);
         }
         return fail(502, "PROVIDER_HTTP_ERROR");
@@ -308,11 +310,13 @@ export function createInvoiceExtractionProxyHandler(
         envelope = await readBoundedJson(response, MAX_RESPONSE_BYTES);
       } catch {
         clearTimeout(timeout);
+        httpStatus = undefined;
         return await fallbackToLlama("clairic_invalid_response");
       }
       const extracted = parseClairicResponse(envelope);
       if (!extracted) {
         clearTimeout(timeout);
+        httpStatus = undefined;
         return await fallbackToLlama("clairic_incomplete_response");
       }
 
@@ -364,7 +368,7 @@ function usableClairicAnswer(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) return false;
   if (value["valid"] === false || value["complete"] === false) return false;
   const pNull = value["p_null"];
-  return typeof pNull !== "number" || !Number.isFinite(pNull) || pNull < 0.5;
+  return typeof pNull !== "number" || (Number.isFinite(pNull) && pNull < 0.5);
 }
 
 function readClairicText(value: unknown): string | null {

@@ -8,7 +8,76 @@ type ExtractInput = {
 
 const PROVIDER = "cloudflare-workers-ai";
 const BASE_URL = "https://api.cloudflare.com/client/v4";
-const MODEL_ID = "@cf/meta/llama-4-scout-17b-16e-instruct";
+const LEGACY_MODEL_ID = "@cf/meta/llama-4-scout-17b-16e-instruct";
+const CLAIRIC_MODEL_ID = "@cf/cloudflare/clairic";
+const CLAIRIC_FALLBACK_STATUSES = new Set([400, 404, 410, 500, 502, 503]);
+const CLAIRIC_FIELDS = {
+  invoiceNumber: {
+    type: "text",
+    instructions: "Exact invoice number or invoice ID printed on the document. Null if absent. Do not substitute a PO, reference, phone, or account number.",
+  },
+  date: {
+    type: "date",
+    source_only: true,
+    instructions: "Invoice issue date explicitly printed as invoice date, date, or issued date. Never calculate from terms or use the due date.",
+  },
+  vendor: {
+    type: "text",
+    instructions: "Primary seller or supplier business name. Do not return the billed-to customer, address, phone, or unrelated logo text.",
+  },
+  description: {
+    type: "text",
+    instructions: "Main goods or services description from the invoice line items. Do not return totals, tax, terms, or party addresses. Null if no clear description.",
+  },
+  quantity: {
+    type: "number",
+    source_only: true,
+    decimals: 6,
+    instructions: "Quantity or Qty explicitly printed beside the matching invoice line item. Never derive it from an amount or rate.",
+  },
+  unitRate: {
+    type: "number",
+    source_only: true,
+    decimals: 6,
+    instructions: "Unit Rate, Unit Price, or Rate explicitly printed for the matching invoice line item. Never calculate it from totals.",
+  },
+  billedTo: {
+    type: "text",
+    instructions: "Customer or recipient block explicitly labelled Bill To, Billed To, Invoice To, or Customer. Do not return the seller.",
+  },
+  dueDate: {
+    type: "date",
+    source_only: true,
+    instructions: "Payment due date explicitly printed on the invoice. Never calculate it from net terms or use the issue date.",
+  },
+  amount: {
+    type: "number",
+    source_only: true,
+    decimals: 2,
+    instructions: "Explicitly printed Total, Grand Total, or Invoice Total for the whole invoice. Do not use Balance Due, subtotal, a line amount, or a calculated total.",
+  },
+  currency: {
+    type: "text",
+    instructions: "Explicit invoice currency as an ISO 4217 code. Convert a clearly printed currency symbol to its unambiguous ISO code. Null if not clear; do not assume a currency.",
+  },
+  subtotal: {
+    type: "number",
+    source_only: true,
+    decimals: 2,
+    instructions: "Subtotal or taxable subtotal explicitly printed on the invoice. Do not calculate it.",
+  },
+  gstAmount: {
+    type: "number",
+    source_only: true,
+    decimals: 2,
+    instructions: "Total tax, GST, VAT, or sales tax amount explicitly printed on the invoice. Do not calculate it or return a tax rate.",
+  },
+  status: {
+    type: "enum",
+    enum: ["pending", "approved", "paid"],
+    instructions: "Explicit payment status only. Map unpaid, open, or outstanding to pending; paid or settled to paid; approved to approved. Null if no payment status is printed. Never infer status from due dates or balance.",
+  },
+};
 const MAX_BODY_BYTES = 12 * 1024 * 1024;
 const MAX_TEXT_CHARS = 50_000;
 const MAX_IMAGE_CHARS = 2_500_000;
@@ -59,7 +128,7 @@ export function createInvoiceExtractionProxyHandler(
     const baseUrl = env.FLOWWORK_INVOICE_BASE_URL?.trim().replace(/\/+$/, "");
     if (!proxyToken || proxyToken.length < 32 || !apiKey || apiKey.length > 4096 ||
         !accountId || !/^[a-f0-9]{32}$/i.test(accountId) ||
-        modelId !== MODEL_ID || baseUrl !== BASE_URL) {
+        (modelId !== LEGACY_MODEL_ID && modelId !== CLAIRIC_MODEL_ID) || baseUrl !== BASE_URL) {
       return fail(503, "PROXY_CONFIGURATION_INVALID");
     }
 
@@ -94,9 +163,107 @@ export function createInvoiceExtractionProxyHandler(
     }
 
     stage = "provider_request";
-    const endpoint = BASE_URL + "/accounts/" + accountId + "/ai/v1/chat/completions";
+    const state = [
+      input.instructions,
+      "",
+      "Extract only values supported by the invoice source between the delimiters.",
+      "--- BEGIN INVOICE SOURCE ---",
+      input.text || "[No selectable text. Read the supplied page images.]",
+      "--- END INVOICE SOURCE ---",
+    ].join("\n");
+    const endpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + CLAIRIC_MODEL_ID;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const fallbackToLlama = async (reason: string): Promise<Response> => {
+      const fallbackStartedAt = performance.now();
+      const fallbackController = new AbortController();
+      const fallbackTimeout = setTimeout(() => fallbackController.abort(), REQUEST_TIMEOUT_MS);
+      stage = "provider_request";
+      try {
+        let legacyResponse: Response;
+        try {
+          legacyResponse = await fetcher(
+            BASE_URL + "/accounts/" + accountId + "/ai/v1/chat/completions",
+            {
+              method: "POST",
+              redirect: "error",
+              cache: "no-store",
+              headers: {
+                authorization: "Bearer " + apiKey,
+                "cf-aig-gateway-id": "default",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                model: LEGACY_MODEL_ID,
+                max_tokens: 1800,
+                temperature: 0.1,
+                response_format: { type: "json_object" },
+                messages: [
+                  { role: "system", content: input.instructions },
+                  {
+                    role: "user",
+                    content: [
+                      {
+                        type: "text",
+                        text: "Extract one invoice. Return JSON with invoiceNumber, date (YYYY-MM-DD if clear), vendor, description, quantity (printed quantity/qty), unitRate (printed unit price/rate, as a number), billedTo (customer name under Bill To/Billed To/Invoice To, including address if shown), dueDate (printed due date, YYYY-MM-DD if clear), amount (grand total, not balance due), currency (ISO 4217), subtotal, gstAmount (total tax), category, status (pending, approved, or paid). Use null for missing or ambiguous fields. Document text:\\n" + input.text,
+                      },
+                      ...input.images.map((url) => ({ type: "image_url", image_url: { url } })),
+                    ],
+                  },
+                ],
+              }),
+              signal: fallbackController.signal,
+            },
+          );
+        } catch {
+          return fail(
+            fallbackController.signal.aborted ? 504 : 502,
+            fallbackController.signal.aborted ? "PROVIDER_TIMEOUT" : "PROVIDER_NETWORK_ERROR",
+          );
+        }
+
+        httpStatus = legacyResponse.status;
+        stage = "provider_response";
+        if (!legacyResponse.ok) {
+          if (legacyResponse.status === 429) return fail(429, "PROVIDER_RATE_LIMITED");
+          if (legacyResponse.status === 401 || legacyResponse.status === 403) return fail(502, "PROVIDER_UNAUTHORIZED");
+          return fail(502, "PROVIDER_HTTP_ERROR");
+        }
+
+        let legacyEnvelope: unknown;
+        try {
+          legacyEnvelope = await readBoundedJson(legacyResponse, MAX_RESPONSE_BYTES);
+        } catch {
+          return fail(502, "PROVIDER_INVALID_RESPONSE");
+        }
+        const content = readCompletionContent(legacyEnvelope);
+        if (!content) return fail(502, "PROVIDER_EMPTY_CONTENT");
+
+        let extracted: unknown;
+        try {
+          extracted = JSON.parse(content);
+        } catch {
+          return fail(502, "PROVIDER_INVALID_MODEL_JSON");
+        }
+        if (!isRecord(extracted)) return fail(502, "PROVIDER_INVALID_MODEL_SHAPE");
+
+        try {
+          console.warn("[invoice-proxy] " + JSON.stringify({
+            event: "invoice_extraction_fallback_completed",
+            provider: PROVIDER,
+            primaryModel: CLAIRIC_MODEL_ID,
+            fallbackModel: LEGACY_MODEL_ID,
+            reason,
+            fallbackDurationMs: Math.max(0, Math.round((performance.now() - fallbackStartedAt) * 10) / 10),
+            textChars: input.text.length,
+            imageCount: input.images.length,
+          }));
+        } catch { /* safe metrics must never interrupt extraction */ }
+        return json(extracted, 200);
+      } finally {
+        clearTimeout(fallbackTimeout);
+      }
+    };
 
     try {
       let response: Response;
@@ -107,32 +274,21 @@ export function createInvoiceExtractionProxyHandler(
           cache: "no-store",
           headers: {
             authorization: "Bearer " + apiKey,
-            "cf-aig-gateway-id": "default",
             "content-type": "application/json",
           },
           body: JSON.stringify({
-            model: MODEL_ID,
-            max_tokens: 1800,
-            temperature: 0.1,
-            response_format: { type: "json_object" },
-            messages: [
-              { role: "system", content: input.instructions },
-              {
-                role: "user",
-                content: [
-                  {
-                    type: "text",
-                    text: "Extract one invoice. Return JSON with invoiceNumber, date (YYYY-MM-DD if clear), vendor, description, quantity (printed quantity/qty), unitRate (printed unit price/rate, as a number), billedTo (customer name under Bill To/Billed To/Invoice To, including address if shown), dueDate (printed due date, YYYY-MM-DD if clear), amount (grand total, not balance due), currency (ISO 4217), subtotal, gstAmount (total tax), category, status (pending, approved, or paid). Use null for missing or ambiguous fields. Document text:\\n" + input.text,
-                  },
-                  ...input.images.map((url) => ({ type: "image_url", image_url: { url } })),
-                ],
-              },
-            ],
+            model: "clairic",
+            state,
+            images: input.images,
+            fields: CLAIRIC_FIELDS,
           }),
           signal: controller.signal,
         });
       } catch {
-        return fail(controller.signal.aborted ? 504 : 502, controller.signal.aborted ? "PROVIDER_TIMEOUT" : "PROVIDER_NETWORK_ERROR");
+        return fail(
+          controller.signal.aborted ? 504 : 502,
+          controller.signal.aborted ? "PROVIDER_TIMEOUT" : "PROVIDER_NETWORK_ERROR",
+        );
       }
 
       httpStatus = response.status;
@@ -140,6 +296,10 @@ export function createInvoiceExtractionProxyHandler(
       if (!response.ok) {
         if (response.status === 429) return fail(429, "PROVIDER_RATE_LIMITED");
         if (response.status === 401 || response.status === 403) return fail(502, "PROVIDER_UNAUTHORIZED");
+        if (CLAIRIC_FALLBACK_STATUSES.has(response.status)) {
+          clearTimeout(timeout);
+          return await fallbackToLlama("clairic_http_" + response.status);
+        }
         return fail(502, "PROVIDER_HTTP_ERROR");
       }
 
@@ -147,19 +307,90 @@ export function createInvoiceExtractionProxyHandler(
       try {
         envelope = await readBoundedJson(response, MAX_RESPONSE_BYTES);
       } catch {
-        return fail(502, "PROVIDER_INVALID_RESPONSE");
+        clearTimeout(timeout);
+        return await fallbackToLlama("clairic_invalid_response");
       }
-      const content = readCompletionContent(envelope);
-      if (!content) return fail(502, "PROVIDER_EMPTY_CONTENT");
+      const extracted = parseClairicResponse(envelope);
+      if (!extracted) {
+        clearTimeout(timeout);
+        return await fallbackToLlama("clairic_incomplete_response");
+      }
 
-      let extracted: unknown;
-      try { extracted = JSON.parse(content); } catch { return fail(502, "PROVIDER_INVALID_MODEL_JSON"); }
-      if (!isRecord(extracted)) return fail(502, "PROVIDER_INVALID_MODEL_SHAPE");
+      const result = isRecord(envelope) && isRecord(envelope["result"]) ? envelope["result"] : {};
+      const usage = isRecord(result["usage"]) ? result["usage"] : {};
+      try {
+        console.info("[invoice-proxy] " + JSON.stringify({
+          event: "invoice_extraction_completed",
+          provider: PROVIDER,
+          model: CLAIRIC_MODEL_ID,
+          durationMs: Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10),
+          passes: typeof usage["passes"] === "number" ? usage["passes"] : null,
+          textChars: input.text.length,
+          imageCount: input.images.length,
+          fallbackUsed: false,
+        }));
+      } catch { /* safe metrics must never interrupt extraction */ }
       return json(extracted, 200);
     } finally {
       clearTimeout(timeout);
     }
   };
+}
+
+
+function parseClairicResponse(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value) || !isRecord(value["result"])) return null;
+  const result = value["result"];
+  if (result["truncated"] === true || !isRecord(result["answers"])) return null;
+  const answers = result["answers"];
+  return {
+    invoiceNumber: readClairicText(answers["invoiceNumber"]),
+    date: readClairicDate(answers["date"]),
+    vendor: readClairicText(answers["vendor"]),
+    description: readClairicText(answers["description"]),
+    quantity: readClairicNumber(answers["quantity"]),
+    unitRate: readClairicNumber(answers["unitRate"]),
+    billedTo: readClairicText(answers["billedTo"]),
+    dueDate: readClairicDate(answers["dueDate"]),
+    amount: readClairicNumber(answers["amount"]),
+    currency: readClairicText(answers["currency"]),
+    subtotal: readClairicNumber(answers["subtotal"]),
+    gstAmount: readClairicNumber(answers["gstAmount"]),
+    status: readClairicStatus(answers["status"]),
+  };
+}
+
+function usableClairicAnswer(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  if (value["valid"] === false || value["complete"] === false) return false;
+  const pNull = value["p_null"];
+  return typeof pNull !== "number" || !Number.isFinite(pNull) || pNull < 0.5;
+}
+
+function readClairicText(value: unknown): string | null {
+  if (!usableClairicAnswer(value)) return null;
+  const result = value["value"];
+  return typeof result === "string" && result.trim().length > 0 ? result.trim() : null;
+}
+
+function readClairicNumber(value: unknown): number | null {
+  if (!usableClairicAnswer(value)) return null;
+  const result = value["value"];
+  return typeof result === "number" && Number.isFinite(result) ? result : null;
+}
+
+function readClairicDate(value: unknown): string | null {
+  if (!usableClairicAnswer(value)) return null;
+  const result = value["value"];
+  if (typeof result !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(result)) return null;
+  const parsed = new Date(result + "T00:00:00.000Z");
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === result ? result : null;
+}
+
+function readClairicStatus(value: unknown): "pending" | "approved" | "paid" | null {
+  if (!usableClairicAnswer(value)) return null;
+  const result = value["value"];
+  return result === "pending" || result === "approved" || result === "paid" ? result : null;
 }
 
 async function readBoundedText(

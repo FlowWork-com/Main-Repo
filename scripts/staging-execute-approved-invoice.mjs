@@ -147,9 +147,10 @@ async function main() {
       throw new Error('Staging task-owner sign-in failed (' + code + '). Check the existing STAGING_TEST_USER secrets.');
     }
 
+    const accessToken = signIn.data?.session?.access_token;
     assert(
       signIn.data?.user?.id === REQUESTER_USER_ID &&
-        typeof signIn.data?.session?.access_token === 'string',
+        typeof accessToken === 'string',
       'Authenticated identity is not the pinned task owner.',
     );
     const verified = await client.auth.getUser();
@@ -292,6 +293,7 @@ async function main() {
         input: { fileId: FILE_ID },
       },
       headers: {
+        Authorization: 'Bearer ' + accessToken,
         'x-flowwork-request-id': EDGE_REQUEST_ID,
       },
     });

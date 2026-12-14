@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
+import { URL, pathToFileURL } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
 
 const STAGING_PROJECT_REF = 'flfwtsxuvzyuotltfrbt';

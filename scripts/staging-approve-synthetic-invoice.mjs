@@ -63,14 +63,45 @@ async function main() {
       email: approverEmail,
       password: approverPassword,
     });
+    if (signIn.error) {
+      const authCode = typeof signIn.error.code === 'string' ? signIn.error.code : 'unknown';
+      const authMessage = typeof signIn.error.message === 'string'
+        ? signIn.error.message.slice(0, 240)
+        : 'No error message was returned.';
+      throw new Error(
+        'Supabase rejected the staging approver sign-in (' + authCode + '): ' +
+          authMessage +
+          '. Check that both staging approver secrets belong to the designated account.',
+      );
+    }
+    const signedInUserId = signIn.data?.user?.id;
     assert(
-      !signIn.error && signIn.data?.user?.id === APPROVER_USER_ID &&
-        typeof signIn.data?.session?.access_token === 'string',
-      'The signed-in account is not the designated second staging workspace member.',
+      typeof signIn.data?.session?.access_token === 'string' && typeof signedInUserId === 'string',
+      'Supabase returned no authenticated user session for the staging approver.',
     );
+    if (signedInUserId !== APPROVER_USER_ID) {
+      throw new Error(
+        'Supabase sign-in succeeded as user ' + signedInUserId +
+          ', but the designated second staging workspace member is ' + APPROVER_USER_ID +
+          '. Update STAGING_APPROVER_EMAIL to the designated member account.',
+      );
+    }
     const verified = await client.auth.getUser();
-    assert(!verified.error && verified.data?.user?.id === APPROVER_USER_ID,
-      'The staging approver identity could not be independently verified.');
+    if (verified.error) {
+      throw new Error(
+        'Supabase sign-in succeeded, but getUser verification failed (' +
+          (typeof verified.error.code === 'string' ? verified.error.code : 'unknown') +
+          '): ' +
+          (typeof verified.error.message === 'string' ? verified.error.message.slice(0, 240) : 'Unknown auth error.'),
+      );
+    }
+    if (verified.data?.user?.id !== APPROVER_USER_ID) {
+      throw new Error(
+        'The active Supabase session resolved to user ' +
+          (verified.data?.user?.id ?? 'unknown') +
+          ', not the designated second staging workspace member ' + APPROVER_USER_ID + '.',
+      );
+    }
     assert(APPROVER_USER_ID !== REQUESTER_USER_ID, 'Self-approval is forbidden.');
     pass('authenticated as the designated second workspace member');
 

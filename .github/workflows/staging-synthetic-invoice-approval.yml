@@ -1,0 +1,84 @@
+name: Approve staging synthetic invoice (second member)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_staging_approval:
+        description: "Select yes to record approval for the one pinned synthetic staging task."
+        type: choice
+        required: true
+        default: "no"
+        options:
+          - "no"
+          - "yes"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flowwork-staging-synthetic-invoice-approval
+  cancel-in-progress: false
+
+jobs:
+  approve:
+    name: Approve the pinned synthetic task as the second staging member
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+
+      - name: Require explicit approval and pinned staging target
+        env:
+          CONFIRM_STAGING_APPROVAL: ${{ inputs.confirm_staging_approval }}
+          STAGING_SUPABASE_PROJECT_REF: ${{ vars.STAGING_SUPABASE_PROJECT_REF }}
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          STAGING_APPROVER_EMAIL: ${{ secrets.STAGING_APPROVER_EMAIL }}
+          STAGING_APPROVER_PASSWORD: ${{ secrets.STAGING_APPROVER_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::This approval workflow is permitted only from main."
+            exit 1
+          fi
+          if [[ "$CONFIRM_STAGING_APPROVAL" != "yes" ]]; then
+            echo "::error::Select yes to authorize the pinned synthetic staging approval."
+            exit 1
+          fi
+          if [[ "$STAGING_SUPABASE_PROJECT_REF" != "flfwtsxuvzyuotltfrbt" ]]; then
+            echo "::error::This workflow is restricted to FlowWork Staging."
+            exit 1
+          fi
+          if [[ "$STAGING_SUPABASE_URL" != "https://${STAGING_SUPABASE_PROJECT_REF}.supabase.co" ]]; then
+            echo "::error::Staging URL does not match the pinned project."
+            exit 1
+          fi
+          if [[ -z "$STAGING_APPROVER_EMAIL" || -z "$STAGING_APPROVER_PASSWORD" ]]; then
+            echo "::error::Add STAGING_APPROVER_EMAIL and STAGING_APPROVER_PASSWORD to the GitHub staging environment secrets."
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Check staging approval script syntax
+        run: node --check scripts/staging-approve-synthetic-invoice.mjs
+
+      - name: Record approval using the second member's authenticated session
+        env:
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          STAGING_SUPABASE_PROJECT_REF: ${{ vars.STAGING_SUPABASE_PROJECT_REF }}
+          STAGING_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+          STAGING_APPROVER_EMAIL: ${{ secrets.STAGING_APPROVER_EMAIL }}
+          STAGING_APPROVER_PASSWORD: ${{ secrets.STAGING_APPROVER_PASSWORD }}
+        run: node scripts/staging-approve-synthetic-invoice.mjs

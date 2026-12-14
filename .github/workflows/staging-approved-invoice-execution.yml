@@ -1,0 +1,87 @@
+name: Execute approved staging synthetic invoice (task owner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_staging_invoice_execution:
+        description: "Select yes to run the one pinned, approved synthetic invoice extraction."
+        type: choice
+        required: true
+        default: "no"
+        options:
+          - "no"
+          - "yes"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flowwork-staging-approved-invoice-execution
+  cancel-in-progress: false
+
+jobs:
+  execute:
+    name: Execute the pinned approved invoice as its task owner
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+
+      - name: Require explicit execution consent and pinned Staging configuration
+        env:
+          CONFIRM_EXECUTION: ${{ inputs.confirm_staging_invoice_execution }}
+          STAGING_SUPABASE_PROJECT_REF: ${{ vars.STAGING_SUPABASE_PROJECT_REF }}
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          STAGING_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+          STAGING_TEST_USER_EMAIL: ${{ secrets.STAGING_TEST_USER_EMAIL }}
+          STAGING_TEST_USER_PASSWORD: ${{ secrets.STAGING_TEST_USER_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::This execution workflow is permitted only from main."
+            exit 1
+          fi
+          if [[ "$CONFIRM_EXECUTION" != "yes" ]]; then
+            echo "::error::Select yes to authorize the pinned synthetic invoice provider call."
+            exit 1
+          fi
+          if [[ "$STAGING_SUPABASE_PROJECT_REF" != "flfwtsxuvzyuotltfrbt" ]]; then
+            echo "::error::This workflow is restricted to FlowWork Staging."
+            exit 1
+          fi
+          if [[ "$STAGING_SUPABASE_URL" != "https://${STAGING_SUPABASE_PROJECT_REF}.supabase.co" ]]; then
+            echo "::error::Staging URL does not match the pinned project."
+            exit 1
+          fi
+          if [[ -z "$STAGING_SUPABASE_ANON_KEY" || -z "$STAGING_TEST_USER_EMAIL" || -z "$STAGING_TEST_USER_PASSWORD" ]]; then
+            echo "::error::The existing STAGING_SUPABASE_ANON_KEY and task-owner STAGING_TEST_USER_EMAIL/PASSWORD secrets are required in the staging environment."
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Check and test guarded execution script
+        run: |
+          node --check scripts/staging-execute-approved-invoice.mjs
+          node --test scripts/staging-execute-approved-invoice.test.mjs
+
+      - name: Execute the one approved synthetic invoice through the real Edge Function
+        env:
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          STAGING_SUPABASE_PROJECT_REF: ${{ vars.STAGING_SUPABASE_PROJECT_REF }}
+          STAGING_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+          STAGING_TEST_USER_EMAIL: ${{ secrets.STAGING_TEST_USER_EMAIL }}
+          STAGING_TEST_USER_PASSWORD: ${{ secrets.STAGING_TEST_USER_PASSWORD }}
+        run: node scripts/staging-execute-approved-invoice.mjs

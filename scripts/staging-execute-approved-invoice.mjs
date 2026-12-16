@@ -107,6 +107,30 @@ export function evaluateSyntheticInvoice(output) {
   };
 }
 
+export function provesPinnedSecondMemberApproval(events) {
+  if (!Array.isArray(events) || events.length < 6) return false;
+
+  const requestedEvent = events[3];
+  const approvedEvent = events[4];
+  const runningEvent = events[5];
+
+  return requestedEvent?.sequence === 4 &&
+    requestedEvent.event_type === 'approval.requested' &&
+    requestedEvent.payload?.requestId === APPROVAL_REQUEST_ID &&
+    approvedEvent?.sequence === 5 &&
+    approvedEvent.event_type === 'approval.recorded' &&
+    approvedEvent.actor_id === APPROVER_USER_ID &&
+    approvedEvent.payload?.result?.requestId === APPROVAL_REQUEST_ID &&
+    approvedEvent.payload?.result?.decision === 'approved' &&
+    approvedEvent.payload?.result?.approverId === APPROVER_USER_ID &&
+    runningEvent?.sequence === 6 &&
+    runningEvent.event_type === 'status.changed' &&
+    runningEvent.actor_id === APPROVER_USER_ID &&
+    runningEvent.status_after === 'Running' &&
+    runningEvent.payload?.from === 'Waiting for approval' &&
+    runningEvent.payload?.to === 'Running';
+}
+
 async function main() {
   const rawUrl = requiredEnv('STAGING_SUPABASE_URL');
   const projectRef = requiredEnv('STAGING_SUPABASE_PROJECT_REF');
@@ -193,7 +217,7 @@ async function main() {
         .eq('task_id', TASK_ID)
         .order('sequence', { ascending: true }),
       client.from('task_tool_executions')
-        .select('execution_id, request_id, tool_id, tool_version, input, status')
+        .select('execution_id, request_id, tool_id, tool_version, input, output, error, requested_by, status')
         .eq('workspace_id', WORKSPACE_ID)
         .eq('task_id', TASK_ID),
     ]);
@@ -231,32 +255,15 @@ async function main() {
     'The required independent second-member approval is not persisted.');
 
     const events = historyResult.data ?? [];
-    const requestedEvent = events[3];
-    const approvedEvent = events[4];
-    const runningEvent = events[5];
-    assert(!historyResult.error && events.length === 6 &&
-      requestedEvent?.sequence === 4 &&
-      requestedEvent.event_type === 'approval.requested' &&
-      requestedEvent.payload?.requestId === APPROVAL_REQUEST_ID &&
-      approvedEvent?.sequence === 5 &&
-      approvedEvent.event_type === 'approval.recorded' &&
-      approvedEvent.actor_id === APPROVER_USER_ID &&
-      approvedEvent.payload?.result?.requestId === APPROVAL_REQUEST_ID &&
-      approvedEvent.payload?.result?.decision === 'approved' &&
-      approvedEvent.payload?.result?.approverId === APPROVER_USER_ID &&
-      runningEvent?.sequence === 6 &&
-      runningEvent.event_type === 'status.changed' &&
-      runningEvent.actor_id === APPROVER_USER_ID &&
-      runningEvent.status_after === 'Running' &&
-      runningEvent.payload?.from === 'Waiting for approval' &&
-      runningEvent.payload?.to === 'Running',
-    'The persisted six-event history does not prove the pinned second-member approval.');
+    assert(!historyResult.error && provesPinnedSecondMemberApproval(events),
+      'The persisted event history does not prove the pinned second-member approval.');
 
     const executions = executionsResult.data ?? [];
     assert(!executionsResult.error, 'Could not safely inspect existing task execution identities.');
     assert(executions.length <= 1,
       'A different execution already exists for this task; refusing to make another provider call.');
 
+    let storedExecution = null;
     if (executions.length === 1) {
       const existing = executions[0];
       assert(
@@ -264,17 +271,17 @@ async function main() {
           existing.request_id === EXECUTION_REQUEST_ID &&
           existing.tool_id === TOOL_ID &&
           existing.tool_version === TOOL_VERSION &&
+          existing.requested_by === REQUESTER_USER_ID &&
           isRecord(existing.input) &&
           existing.input.fileId === FILE_ID,
         'A different execution identity or input already exists; refusing to dispatch.',
       );
-      assert(existing.status === 'running' || existing.status === 'succeeded' || existing.status === 'failed',
-        'Existing execution has an unknown state; refusing to dispatch.');
-      if (task.status === 'Verifying') {
-        assert(existing.status === 'succeeded',
-          'Task is Verifying but the pinned execution is not recorded as succeeded.');
-      }
-      pass('found only the same pinned idempotent execution; no new request identity will be created');
+      assert(existing.status === 'succeeded' && task.status === 'Verifying',
+        'A prior execution exists but is not safely complete; refusing to issue another provider request.');
+      assert(isRecord(existing.output),
+        'The pinned successful execution has no readable saved output; refusing to issue another provider request.');
+      storedExecution = existing;
+      pass('found the completed pinned execution; reusing its saved result without another provider request');
     } else {
       assert(task.status === 'Running',
         'A new extraction can start only from the approved Running state.');
@@ -283,30 +290,38 @@ async function main() {
 
     pass('task, independent approval, private PDF, and execution identity verified');
 
-    const invocation = await client.functions.invoke('execute-tool', {
-      body: {
-        taskId: TASK_ID,
-        executionId: EXECUTION_ID,
-        requestId: EXECUTION_REQUEST_ID,
-        toolId: TOOL_ID,
-        toolVersion: TOOL_VERSION,
-        input: { fileId: FILE_ID },
-      },
-      headers: {
-        Authorization: 'Bearer ' + accessToken,
-        'x-flowwork-request-id': EDGE_REQUEST_ID,
-      },
-    });
+    let response;
+    if (storedExecution) {
+      response = {
+        result: { success: true, output: storedExecution.output },
+        workflowStatus: task.status,
+      };
+    } else {
+      const invocation = await client.functions.invoke('execute-tool', {
+        body: {
+          taskId: TASK_ID,
+          executionId: EXECUTION_ID,
+          requestId: EXECUTION_REQUEST_ID,
+          toolId: TOOL_ID,
+          toolVersion: TOOL_VERSION,
+          input: { fileId: FILE_ID },
+        },
+        headers: {
+          Authorization: 'Bearer ' + accessToken,
+          'x-flowwork-request-id': EDGE_REQUEST_ID,
+        },
+      });
 
-    if (invocation.error) {
-      throw new Error(
-        'execute-tool did not return a verifiable response (' +
-          (invocation.error.name ?? 'FunctionError') +
-          '). Treat the outcome as ambiguous; inspect saved execution history and provider metrics before any further action. This workflow uses fixed idempotency IDs.',
-      );
+      if (invocation.error) {
+        throw new Error(
+          'execute-tool did not return a verifiable response (' +
+            (invocation.error.name ?? 'FunctionError') +
+            '). Treat the outcome as ambiguous; inspect saved execution history and provider metrics before any further action. This workflow uses fixed idempotency IDs.',
+        );
+      }
+
+      response = invocation.data;
     }
-
-    const response = invocation.data;
     assert(isRecord(response) && isRecord(response.result) &&
       typeof response.result.success === 'boolean' &&
       typeof response.workflowStatus === 'string',

@@ -133,7 +133,7 @@ select lives_ok(
 );
 
 select lives_ok(
-  $ insert into public.provider_call_metrics (
+  $$ insert into public.provider_call_metrics (
        workspace_id, task_id, edge_request_id, stage, provider_id,
        outcome, duration_ms, retry_count
      ) values (
@@ -141,7 +141,7 @@ select lives_ok(
        'd3000000-0000-4000-8000-000000000002',
        'd7000000-0000-4000-8000-000000000005',
        'invoice_extraction', 'vision.example.test', 'succeeded', 700, 0
-     ) $,
+     ) $$,
   'service role can persist metrics for another workspace before applying the read policy'
 );
 

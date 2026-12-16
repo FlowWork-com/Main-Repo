@@ -79,14 +79,15 @@ export class ToolExecutionService {
         ),
       );
     }
+    const providerMetrics: ProviderCallMetric[] = [];
     if (this.recordProviderCall && request.edgeRequestId && isUuid(request.edgeRequestId)) {
       context = {
         ...context,
         edgeRequestId: request.edgeRequestId,
         ...(request.planRunId ? { planRunId: request.planRunId } : {}),
         ...(request.stepId ? { stepId: request.stepId } : {}),
-        recordProviderCall: (observation: ProviderCallObservation) =>
-          this.recordProviderCall?.({
+        recordProviderCall: (observation: ProviderCallObservation) => {
+          providerMetrics.push({
             ...observation,
             workspaceId: request.workspaceId,
             taskId: request.taskId,
@@ -95,7 +96,9 @@ export class ToolExecutionService {
             ...(request.stepId ? { stepId: request.stepId } : {}),
             executionRequestId: request.requestId,
             executionId: request.executionId,
-          }) ?? Promise.resolve(),
+          });
+          return Promise.resolve();
+        },
       };
     }
     const validInput = isValidToolInput(tool, request.input);
@@ -323,7 +326,18 @@ export class ToolExecutionService {
       );
     }
 
+    const toolExecutionStartedAt = performance.now();
     let result = await this.executor.execute(tool, context, request.input, signal);
+    const toolExecutionDurationMs = Math.max(0, Math.round(performance.now() - toolExecutionStartedAt));
+    if (providerMetrics.length > 0 && this.recordProviderCall) {
+      await Promise.all(providerMetrics.map(async (metric) => {
+        try {
+          await this.recordProviderCall?.({ ...metric, toolExecutionDurationMs });
+        } catch {
+          // Timing persistence must never change the execution outcome.
+        }
+      }));
+    }
     if (result.success && !isPersistableJson(result.output)) {
       result = toolFailure(
         'EXECUTION_FAILED',

@@ -22,6 +22,8 @@ export async function persistProviderCallMetrics(
       model_id: metric.modelId ?? null,
       outcome: metric.outcome,
       duration_ms: metric.durationMs,
+      preparation_duration_ms: metric.preparationDurationMs ?? null,
+      tool_execution_duration_ms: metric.toolExecutionDurationMs ?? null,
       retry_count: metric.retryCount,
       input_tokens: metric.inputTokens ?? null,
       output_tokens: metric.outputTokens ?? null,

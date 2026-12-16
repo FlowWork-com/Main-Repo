@@ -31,6 +31,8 @@ export interface ProviderCallObservation {
   readonly modelId?: string;
   readonly outcome: 'succeeded' | 'failed';
   readonly durationMs: number;
+  /** Time spent rendering/encoding the source document before the provider request. */
+  readonly preparationDurationMs?: number;
   readonly retryCount: number;
   readonly inputTokens?: number;
   readonly outputTokens?: number;
@@ -49,6 +51,8 @@ export interface ProviderCallMetric extends ProviderCallObservation {
   readonly stepId?: string;
   readonly executionRequestId?: string;
   readonly executionId?: string;
+  /** Total registered-tool runtime, including file read, preparation, provider call and normalization. */
+  readonly toolExecutionDurationMs?: number;
 }
 
 export type ToolExecutionErrorCode =

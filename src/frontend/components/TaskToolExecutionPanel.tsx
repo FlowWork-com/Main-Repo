@@ -10,6 +10,7 @@ import {
 } from '../../backend/toolExecutionClient';
 import { isPersistableJson } from '../../tools/contracts';
 import { InvoiceExtractionFeedbackForm } from './InvoiceExtractionFeedbackForm';
+import { TaskExecutionPerformancePanel } from './TaskExecutionPerformancePanel';
 import { MVP_TOOL_UI_METADATA } from '../../tools/toolMetadata';
 import type { PersistedTask } from '../../backend/workflowRepository';
 import type { WorkflowEvent } from '../../workflow/workflow';
@@ -50,6 +51,7 @@ export function TaskToolExecutionPanel({
   const [historyError, setHistoryError] = useState('');
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [lastRequestRoundTripMs, setLastRequestRoundTripMs] = useState<number | null>(null);
   const [inputError, setInputError] = useState('');
   const [executionMessage, setExecutionMessage] = useState('');
   const [executionError, setExecutionError] = useState('');
@@ -114,7 +116,16 @@ export function TaskToolExecutionPanel({
     setBusy(true);
     onExecutionBusyChange?.(true);
     try {
-      const response = await executeTool(client, request);
+      let response: Awaited<ReturnType<typeof executeTool>>;
+      const requestStartedAt = performance.now();
+      try {
+        response = await executeTool(client, request);
+      } finally {
+        setLastRequestRoundTripMs(Math.max(
+          0,
+          Math.round(performance.now() - requestStartedAt),
+        ));
+      }
       setResult(response.result);
       if (response.result.success) {
         setExecutionMessage('Execution returned successfully. Refreshing saved workflow status…');
@@ -289,6 +300,16 @@ export function TaskToolExecutionPanel({
         )}
 
       </section>
+
+      {canAccessWorkspace && (
+        <TaskExecutionPerformancePanel
+          client={client}
+          taskId={task.id}
+          workspaceId={task.workspaceId}
+          refreshKey={historyRefreshKey}
+          requestRoundTripMs={lastRequestRoundTripMs}
+        />
+      )}
 
       {canAccessWorkspace && (
         <TaskHumanVerificationPanel

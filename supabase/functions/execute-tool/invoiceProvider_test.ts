@@ -133,6 +133,7 @@ Deno.test('Groq invoice extractor converts all PDF pages to PNG image parts', as
   assertEquals(observation.providerId, 'api.groq.com');
   assertEquals(observation.modelId, MODEL);
   assertEquals(observation.outcome, 'succeeded');
+  assert(typeof observation.preparationDurationMs === 'number', 'Expected local image preparation timing.');
   assertEquals(observation.inputTokens, 120);
   assertEquals(observation.outputTokens, 20);
   assertEquals(observation.totalTokens, 140);
@@ -234,6 +235,7 @@ Deno.test('Gemini native invoice extractor sends every rendered PDF page as inli
   assertEquals(observation.providerId, 'generativelanguage.googleapis.com');
   assertEquals(observation.modelId, GEMINI_MODEL);
   assertEquals(observation.outcome, 'succeeded');
+  assert(typeof observation.preparationDurationMs === 'number', 'Expected PDF preparation timing.');
   assertEquals(observation.inputTokens, 130);
   assertEquals(observation.outputTokens, 24);
   assertEquals(observation.totalTokens, 154);
@@ -363,6 +365,7 @@ Deno.test('Cloudflare Llama 4 Scout invoice extractor sends PDF pages as image_u
   assertEquals(metric.providerId, 'api.cloudflare.com');
   assertEquals(metric.modelId, CLOUDFLARE_MODEL);
   assertEquals(metric.outcome, 'succeeded');
+  assert(typeof metric.preparationDurationMs === 'number', 'Expected PDF preparation timing.');
   assertEquals(metric.inputTokens, 150);
   assertEquals(metric.outputTokens, 25);
   assertEquals(metric.totalTokens, 175);

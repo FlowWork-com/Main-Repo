@@ -1,6 +1,6 @@
 begin;
 
-select plan(11);
+select plan(15);
 
 insert into auth.users (
   id, instance_id, aud, role, email, encrypted_password,
@@ -16,8 +16,7 @@ insert into public.workspaces (id, name, created_by) values
   ('d2000000-0000-4000-8000-000000000002', 'Metrics workspace B', 'd1000000-0000-4000-8000-000000000001');
 
 insert into public.workspace_members (workspace_id, user_id, role) values
-  ('d2000000-0000-4000-8000-000000000001', 'd1000000-0000-4000-8000-000000000001', 'owner'),
-  ('d2000000-0000-4000-8000-000000000002', 'd1000000-0000-4000-8000-000000000001', 'owner');
+  ('d2000000-0000-4000-8000-000000000001', 'd1000000-0000-4000-8000-000000000001', 'owner');
 
 insert into public.tasks (id, workspace_id, owner_id, title, details, status, attempt) values
   ('d3000000-0000-4000-8000-000000000001', 'd2000000-0000-4000-8000-000000000001', 'd1000000-0000-4000-8000-000000000001', 'Metrics task A', '', 'Running', 1),
@@ -69,9 +68,9 @@ select ok(
 select ok(
   not has_table_privilege('anon', 'public.provider_call_metrics', 'select')
   and not has_table_privilege('anon', 'public.provider_call_metrics', 'insert')
-  and not has_table_privilege('authenticated', 'public.provider_call_metrics', 'select')
+  and has_table_privilege('authenticated', 'public.provider_call_metrics', 'select')
   and not has_table_privilege('authenticated', 'public.provider_call_metrics', 'insert'),
-  'client roles cannot read or insert provider metrics'
+  'authenticated users have read-only table permission; anonymous users and client inserts remain denied'
 );
 
 select ok(
@@ -120,16 +119,38 @@ select lives_ok(
   $$ insert into public.provider_call_metrics (
        workspace_id, task_id, run_id, step_id, edge_request_id,
        execution_request_id, execution_id, stage, provider_id, model_id,
-       outcome, duration_ms, retry_count, input_tokens, output_tokens, total_tokens
+       outcome, duration_ms, preparation_duration_ms, tool_execution_duration_ms,
+       retry_count, input_tokens, output_tokens, total_tokens
      ) values (
        'd2000000-0000-4000-8000-000000000001',
        'd3000000-0000-4000-8000-000000000001',
        'd5000000-0000-4000-8000-000000000001', 'step_1',
        'd7000000-0000-4000-8000-000000000002',
        'provider-metrics-tool-request', 'd6000000-0000-4000-8000-000000000001',
-       'invoice_extraction', 'vision.example.test', 'vision-v1', 'succeeded', 456, 0, 50, 12, 62
+       'invoice_extraction', 'vision.example.test', 'vision-v1', 'succeeded', 456, 321, 8765, 0, 50, 12, 62
      ) $$,
   'service role can persist a run/step/request/execution-correlated provider call'
+);
+
+select lives_ok(
+  $ insert into public.provider_call_metrics (
+       workspace_id, task_id, edge_request_id, stage, provider_id,
+       outcome, duration_ms, retry_count
+     ) values (
+       'd2000000-0000-4000-8000-000000000002',
+       'd3000000-0000-4000-8000-000000000002',
+       'd7000000-0000-4000-8000-000000000005',
+       'invoice_extraction', 'vision.example.test', 'succeeded', 700, 0
+     ) $,
+  'service role can persist metrics for another workspace before applying the read policy'
+);
+
+select is(
+  (select count(*)::integer from public.provider_call_metrics
+   where edge_request_id = 'd7000000-0000-4000-8000-000000000002'
+     and preparation_duration_ms = 321 and tool_execution_duration_ms = 8765),
+  1,
+  'preparation and total tool durations are stored separately from provider duration'
 );
 
 select ok(
@@ -161,6 +182,21 @@ select throws_ok(
 
 reset role;
 set local role authenticated;
+select set_config('request.jwt.claim.sub', 'd1000000-0000-4000-8000-000000000001', true);
+
+select is(
+  (select count(*)::integer from public.provider_call_metrics),
+  2,
+  'authenticated workspace member can read the two metrics in workspace A'
+);
+
+select is(
+  (select count(*)::integer from public.provider_call_metrics
+   where workspace_id = 'd2000000-0000-4000-8000-000000000002'),
+  0,
+  'authenticated workspace member cannot read metrics from workspace B'
+);
+
 select throws_ok(
   $$ insert into public.provider_call_metrics (
        workspace_id, task_id, edge_request_id, stage, provider_id,

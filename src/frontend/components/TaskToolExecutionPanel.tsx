@@ -357,6 +357,10 @@ function TaskHumanVerificationPanel({
 
     async function submit(passed: boolean) {
       if (busy || submitting || historyLoading || historyError) return;
+      if (!latestExecution) {
+        setValidationError('A successful saved tool execution is required before human verification.');
+        return;
+      }
       const reference = evidenceReference.trim();
       const note = summary.trim();
       if (!sourceCompared) {
@@ -456,7 +460,7 @@ function TaskHumanVerificationPanel({
           <label className="task-verification__check">
             <input
               checked={sourceCompared}
-              disabled={busy || submitting || historyLoading || Boolean(historyError)}
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution}
               onChange={(event) => {
                 setSourceCompared(event.target.checked);
                 setValidationError('');
@@ -469,7 +473,7 @@ function TaskHumanVerificationPanel({
             Evidence reference
             <input
               autoComplete="off"
-              disabled={busy || submitting || historyLoading || Boolean(historyError)}
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution}
               onChange={(event) => {
                 setEvidenceReference(event.target.value);
                 setValidationError('');
@@ -482,7 +486,7 @@ function TaskHumanVerificationPanel({
           <label>
             Verification notes <span className="optional-label">Optional for a pass; required for a failure</span>
             <textarea
-              disabled={busy || submitting || historyLoading || Boolean(historyError)}
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution}
               onChange={(event) => {
                 setSummary(event.target.value);
                 setValidationError('');
@@ -496,7 +500,7 @@ function TaskHumanVerificationPanel({
           <div className="task-verification__actions">
             <button
               className="button"
-              disabled={busy || submitting || historyLoading || Boolean(historyError) || !sourceCompared || !evidenceReference.trim()}
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution || !sourceCompared || !evidenceReference.trim()}
               onClick={() => void submit(true)}
               type="button"
             >
@@ -504,7 +508,7 @@ function TaskHumanVerificationPanel({
             </button>
             <button
               className="button button--danger"
-              disabled={busy || submitting || historyLoading || Boolean(historyError) || !sourceCompared || !evidenceReference.trim() || !summary.trim()}
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution || !sourceCompared || !evidenceReference.trim() || !summary.trim()}
               onClick={() => void submit(false)}
               type="button"
             >

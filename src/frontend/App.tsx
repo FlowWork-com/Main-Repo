@@ -713,10 +713,10 @@ function WorkspaceView({
       readonly evidenceReference: string;
       readonly summary: string;
     },
-  ) {
+  ): Promise<void> {
     const reference = result.evidenceReference.trim();
     const summary = result.summary.trim();
-    if (!reference) return;
+    if (!reference) return Promise.resolve();
     const command: WorkflowCommand = {
       ...commandContext(task),
       type: 'record-verification',

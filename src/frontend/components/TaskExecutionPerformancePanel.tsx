@@ -32,7 +32,7 @@ export function TaskExecutionPerformancePanel({
   const [rows, setRows] = useState<ProviderMetricRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -67,13 +67,15 @@ export function TaskExecutionPerformancePanel({
   }, [client, planRunId, runStatus, taskId, workspaceId]);
 
   useEffect(() => {
-    if (runStatus !== 'running') return;
+    if (completedAt || (runStatus !== 'running' && runStatus !== 'paused')) return;
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
-  }, [runStatus]);
+  }, [completedAt, runStatus]);
 
   const startMs = Date.parse(startedAt);
-  const finishMs = completedAt ? Date.parse(completedAt) : now;
+  const finishMs = completedAt
+    ? Date.parse(completedAt)
+    : runStatus === 'running' || runStatus === 'paused' ? now : Number.NaN;
   const elapsedMs = Number.isFinite(startMs) && Number.isFinite(finishMs)
     ? Math.max(0, finishMs - startMs)
     : null;

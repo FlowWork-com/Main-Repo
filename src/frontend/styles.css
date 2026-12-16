@@ -1937,3 +1937,226 @@ select:focus {
     width: 100%;
   }
 }
+
+
+/* Human verification is the final decision inside the saved task execution workflow. */
+.task-verification {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+  padding: 20px;
+  border: 1px solid #d8e4dc;
+  border-radius: 14px;
+  background: #fbfdfb;
+}
+
+.task-verification__heading,
+.task-verification__result-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.task-verification__heading h3 {
+  margin: 0;
+  color: #26372d;
+  font-size: 16px;
+}
+
+.task-verification__status,
+.task-verification__outcome {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border: 1px solid #d9e2da;
+  border-radius: 999px;
+  background: #f2f6f2;
+  color: #526359;
+  font-size: 10px;
+  font-weight: 750;
+}
+
+.task-verification__outcome.is-passed {
+  border-color: #c4ddcc;
+  background: #edf7ef;
+  color: #24613b;
+}
+
+.task-verification__outcome.is-failed {
+  border-color: #e7caca;
+  background: #fff1f1;
+  color: #8b3333;
+}
+
+.task-verification__description,
+.task-verification__source {
+  margin: 0;
+  color: #65746b;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.task-verification__result {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #e3e9e2;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.task-verification__result-heading strong {
+  color: #26372d;
+  font-size: 12px;
+}
+
+.task-verification__result-heading span {
+  color: #78867c;
+  font-size: 11px;
+}
+
+.task-verification__table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid #e5eae5;
+  border-radius: 8px;
+}
+
+.task-verification__table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+  color: #35473b;
+  font-size: 11px;
+  text-align: left;
+}
+
+.task-verification__table th,
+.task-verification__table td {
+  min-width: 100px;
+  padding: 9px 10px;
+  border-bottom: 1px solid #e8ece8;
+  vertical-align: top;
+}
+
+.task-verification__table thead th {
+  background: #f5f8f4;
+  color: #53635a;
+  font-size: 10px;
+  font-weight: 750;
+}
+
+.task-verification__table tbody th {
+  color: #26372d;
+  font-weight: 700;
+}
+
+.task-verification__table tbody tr:last-child th,
+.task-verification__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.task-verification__generic-result {
+  display: grid;
+  gap: 8px;
+  color: #526359;
+  font-size: 12px;
+}
+
+.task-verification__generic-result summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.task-verification__generic-result pre {
+  max-height: 300px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f3f6f3;
+  color: #35473b;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-verification__form {
+  display: grid;
+  gap: 12px;
+}
+
+.task-verification__form > label:not(.task-verification__check) {
+  display: grid;
+  gap: 6px;
+  color: #35473b;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.task-verification__form input:not([type="checkbox"]),
+.task-verification__form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 11px;
+  border: 1px solid #dce5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #26372d;
+  font: inherit;
+  font-size: 13px;
+}
+
+.task-verification__form textarea {
+  min-height: 82px;
+  resize: vertical;
+}
+
+.task-verification__check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: #35473b;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.55;
+}
+
+.task-verification__check input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  accent-color: #176b58;
+}
+
+.task-verification__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.task-verification--recorded > p {
+  margin: 0;
+  color: #526359;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 560px) {
+  .task-verification {
+    padding: 14px;
+  }
+
+  .task-verification__heading,
+  .task-verification__actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .task-verification__actions .button {
+    width: 100%;
+  }
+}

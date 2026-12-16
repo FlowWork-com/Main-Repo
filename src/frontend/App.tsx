@@ -241,7 +241,6 @@ function WorkspaceView({
     () => filterTasksForHistory(tasks, historyQuery, historyStatus),
     [tasks, historyQuery, historyStatus],
   );
-  const [evidenceReference, setEvidenceReference] = useState('');
   const [decisionReason, setDecisionReason] = useState('');
   const selectedTask = tasks.find((task) => task.id === selectedTaskId) ?? null;
   const canAccessWorkspace = useWorkspacePermission(userId, workspace);
@@ -594,6 +593,8 @@ function WorkspaceView({
                 key={selectedTask.id}
                 onTaskRefresh={() => refreshTask(selectedTask.id)}
                 onExecutionBusyChange={setToolExecutionBusy}
+                onRecordVerification={(result) => recordVerification(selectedTask, result)}
+                verificationBusy={busy}
                 task={selectedTask}
               />
 
@@ -662,35 +663,6 @@ function WorkspaceView({
                     </button>
                   </>
                 )}
-                {selectedTask.workflow.task.status === 'Verifying' && (
-                  <>
-                    <label className="action-field">
-                      Verification evidence reference
-                      <input
-                        onChange={(event) => setEvidenceReference(event.target.value)}
-                        placeholder="Reference to the evidence checked"
-                        required
-                        value={evidenceReference}
-                      />
-                    </label>
-                    <button
-                      className="button"
-                      disabled={busy || !evidenceReference.trim()}
-                      onClick={() => void recordVerification(selectedTask, true)}
-                      type="button"
-                    >
-                      Record verification passed
-                    </button>
-                    <button
-                      className="button button--danger"
-                      disabled={busy || !evidenceReference.trim()}
-                      onClick={() => void recordVerification(selectedTask, false)}
-                      type="button"
-                    >
-                      Record verification failed
-                    </button>
-                  </>
-                )}
                 {selectedTask.workflow.task.status === 'Failed' && (
                   <button
                     className="button"
@@ -704,9 +676,6 @@ function WorkspaceView({
                   >
                     Retry task
                   </button>
-                )}
-                {selectedTask.workflow.task.status === 'Completed' && (
-                  <p className="notice">Verification evidence is recorded for this task.</p>
                 )}
               </div>
             </article>
@@ -737,18 +706,30 @@ function WorkspaceView({
     });
   }
 
-  function recordVerification(task: PersistedTask, passed: boolean) {
-    const reference = evidenceReference.trim();
-    if (!reference) return;
+  function recordVerification(
+    task: PersistedTask,
+    result: {
+      readonly passed: boolean;
+      readonly evidenceReference: string;
+      readonly summary: string;
+    },
+  ): Promise<void> {
+    const reference = result.evidenceReference.trim();
+    const summary = result.summary.trim();
+    if (!reference) return Promise.resolve();
     const command: WorkflowCommand = {
       ...commandContext(task),
       type: 'record-verification',
       result: {
-        passed,
+        passed: result.passed,
         evidenceReference: reference,
         verifiedBy: userId,
         verifiedAt: new Date().toISOString(),
-        ...(passed ? {} : { summary: 'Verification did not pass.' }),
+        ...(summary
+          ? { summary }
+          : result.passed
+            ? {}
+            : { summary: 'Verification did not pass.' }),
       },
     };
     return saveCommand(command);

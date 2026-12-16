@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecuteToolResponse } from '../../backend/toolExecutionClient';
@@ -97,11 +97,19 @@ function PanelHarness({
   initialStatus = 'Running',
   onRefresh = vi.fn(async () => taskWithStatus('Running')),
   onExecutionBusyChange,
+  onRecordVerification = vi.fn(async () => undefined),
+  verificationBusy = false,
 }: {
   readonly client: SupabaseClient;
   readonly initialStatus?: WorkflowStatus;
   readonly onRefresh?: () => Promise<PersistedTask>;
   readonly onExecutionBusyChange?: (busy: boolean) => void;
+  readonly onRecordVerification?: (result: {
+    readonly passed: boolean;
+    readonly evidenceReference: string;
+    readonly summary: string;
+  }) => Promise<void>;
+  readonly verificationBusy?: boolean;
 }) {
   const [task, setTask] = useState(() => taskWithStatus(initialStatus));
   return (
@@ -109,6 +117,8 @@ function PanelHarness({
       canAccessWorkspace
       client={client}
       onExecutionBusyChange={onExecutionBusyChange}
+      onRecordVerification={onRecordVerification}
+      verificationBusy={verificationBusy}
       onTaskRefresh={async () => {
         const refreshed = await onRefresh();
         setTask(refreshed);
@@ -141,7 +151,10 @@ function inProgressResponse(): ExecuteToolResponse {
 }
 
 describe('TaskToolExecutionPanel', () => {
-  afterEach(() => vi.clearAllMocks());
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
 
   it('shows eligible tools, validates JSON locally, and changes examples when selected', async () => {
     const { client } = createClient();
@@ -264,9 +277,11 @@ describe('TaskToolExecutionPanel', () => {
     }]);
     render(<PanelHarness client={client} initialStatus="Verifying" />);
 
-    expect(await screen.findByText('Echo')).toBeInTheDocument();
-    expect(screen.getByText('Echo').parentElement).toHaveTextContent(/v\s*1\.0\.0/);
-    expect(screen.getByText(/"value": "saved"/)).toBeInTheDocument();
+    const historySection = screen.getByRole('region', { name: 'Saved execution history' });
+    const echoLabel = await within(historySection).findByText('Echo');
+    expect(echoLabel).toBeInTheDocument();
+    expect(echoLabel.parentElement).toHaveTextContent(/v\s*1\.0\.0/);
+    expect(within(historySection).getByText(/"value": "saved"/)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Tool execution' })).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Tool' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Run Echo' })).not.toBeInTheDocument();
@@ -323,6 +338,135 @@ describe('TaskToolExecutionPanel', () => {
         p_file_id: 'a4000000-0000-4000-8000-000000000001',
       }),
     ));
+  });
+
+  it('records human verification from inside the execution workflow after source comparison', async () => {
+    const { client } = createClient([{
+      execution_id: 'a6000000-0000-4000-8000-000000000001',
+      tool_id: 'invoice-document-extract',
+      tool_version: '1.0.0',
+      status: 'succeeded',
+      input: { fileId: 'a4000000-0000-4000-8000-000000000001' },
+      output: {
+        fileId: 'a4000000-0000-4000-8000-000000000001',
+        fileName: 'invoice.pdf',
+        reviewRequired: true,
+        fields: {
+          invoiceNumber: { value: 'INV-1', confidenceEstimate: 0.9, needsReview: false },
+          invoiceDate: { value: '2026-10-22', confidenceEstimate: 0.9, needsReview: false },
+          vendor: { value: 'Acme Ltd', confidenceEstimate: 0.9, needsReview: false },
+          description: { value: 'Services', confidenceEstimate: 0.9, needsReview: false },
+          currency: { value: 'INR', confidenceEstimate: 0.9, needsReview: false },
+          subtotal: { value: 1000, confidenceEstimate: 0.9, needsReview: false },
+          taxAmount: { value: 180, confidenceEstimate: 0.9, needsReview: false },
+          totalAmount: { value: 1180, confidenceEstimate: 0.9, needsReview: false },
+        },
+      },
+      error: null,
+      created_at: '2026-10-11T10:03:00.000Z',
+      started_at: '2026-10-11T10:03:00.000Z',
+      completed_at: '2026-10-11T10:03:01.000Z',
+    }]);
+    const onRecordVerification = vi.fn(async () => undefined);
+    render(
+      <PanelHarness
+        client={client}
+        initialStatus="Verifying"
+        onRecordVerification={onRecordVerification}
+      />,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Human verification' })).toBeInTheDocument();
+    const verificationSection = screen.getByRole('region', { name: 'Human verification' });
+    const verification = within(verificationSection);
+    const comparisonCheckbox = verification.getByRole('checkbox', {
+      name: 'I compared the saved result with the original source evidence.',
+    });
+    await waitFor(() => expect(comparisonCheckbox).toBeEnabled());
+    expect(verification.getByText(/Source file: invoice\.pdf/)).toBeInTheDocument();
+    expect(verification.getByRole('cell', { name: 'INV-1' })).toBeInTheDocument();
+
+    const confirmButton = verification.getByRole('button', { name: 'Confirm and complete task' });
+    expect(confirmButton).toBeDisabled();
+    fireEvent.click(comparisonCheckbox);
+    fireEvent.change(verification.getByRole('textbox', { name: 'Evidence reference' }), {
+      target: { value: 'invoice.pdf, page 1' },
+    });
+    expect(confirmButton).toBeEnabled();
+    fireEvent.click(confirmButton);
+
+    await waitFor(() => expect(onRecordVerification).toHaveBeenCalledWith({
+      passed: true,
+      evidenceReference: 'invoice.pdf, page 1',
+      summary: '',
+    }));
+  });
+
+  it('requires a failure note before recording a failed human verification', async () => {
+    const { client } = createClient([{
+      execution_id: 'a7000000-0000-4000-8000-000000000001',
+      tool_id: 'echo',
+      tool_version: '1.0.0',
+      status: 'succeeded',
+      input: { value: 'source' },
+      output: { value: 'saved result' },
+      error: null,
+      created_at: '2026-10-11T10:04:00.000Z',
+      started_at: '2026-10-11T10:04:00.000Z',
+      completed_at: '2026-10-11T10:04:01.000Z',
+    }]);
+    const onRecordVerification = vi.fn(async () => undefined);
+    render(
+      <PanelHarness
+        client={client}
+        initialStatus="Verifying"
+        onRecordVerification={onRecordVerification}
+      />,
+    );
+
+    await screen.findByRole('heading', { name: 'Human verification' });
+    const comparisonCheckbox = screen.getByRole('checkbox', {
+      name: 'I compared the saved result with the original source evidence.',
+    });
+    await waitFor(() => expect(comparisonCheckbox).toBeEnabled());
+    fireEvent.click(comparisonCheckbox);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Evidence reference' }), {
+      target: { value: 'source.pdf, page 1' },
+    });
+    const failedButton = screen.getByRole('button', { name: 'Mark verification failed' });
+    expect(failedButton).toBeDisabled();
+    fireEvent.change(screen.getByRole('textbox', { name: /Verification notes/ }), {
+      target: { value: 'The total does not match the source document.' },
+    });
+    expect(failedButton).toBeEnabled();
+    fireEvent.click(failedButton);
+
+    await waitFor(() => expect(onRecordVerification).toHaveBeenCalledWith({
+      passed: false,
+      evidenceReference: 'source.pdf, page 1',
+      summary: 'The total does not match the source document.',
+    }));
+  });
+
+  it('does not allow human verification without a successful saved execution', async () => {
+    const { client } = createClient();
+    const onRecordVerification = vi.fn(async () => undefined);
+    render(
+      <PanelHarness
+        client={client}
+        initialStatus="Verifying"
+        onRecordVerification={onRecordVerification}
+      />,
+    );
+
+    await screen.findByRole('heading', { name: 'Human verification' });
+    const verification = within(screen.getByRole('region', { name: 'Human verification' }));
+    await waitFor(() => expect(verification.getByRole('checkbox', {
+      name: 'I compared the saved result with the original source evidence.',
+    })).toBeDisabled());
+    expect(verification.getByRole('button', { name: 'Confirm and complete task' })).toBeDisabled();
+    expect(verification.getByRole('button', { name: 'Mark verification failed' })).toBeDisabled();
+    expect(onRecordVerification).not.toHaveBeenCalled();
   });
 
   it('shows a safe message for an invalid Edge Function response', async () => {

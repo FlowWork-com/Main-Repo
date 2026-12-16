@@ -12,12 +12,19 @@ import { isPersistableJson } from '../../tools/contracts';
 import { InvoiceExtractionFeedbackForm } from './InvoiceExtractionFeedbackForm';
 import { MVP_TOOL_UI_METADATA } from '../../tools/toolMetadata';
 import type { PersistedTask } from '../../backend/workflowRepository';
+import type { WorkflowEvent } from '../../workflow/workflow';
 
 interface TaskToolExecutionPanelProps {
   readonly canAccessWorkspace: boolean;
   readonly client: SupabaseClient;
   readonly onTaskRefresh: () => Promise<PersistedTask>;
   readonly onExecutionBusyChange?: (busy: boolean) => void;
+  readonly onRecordVerification: (result: {
+    readonly passed: boolean;
+    readonly evidenceReference: string;
+    readonly summary: string;
+  }) => Promise<void>;
+  readonly verificationBusy: boolean;
   readonly task: PersistedTask;
 }
 
@@ -26,6 +33,8 @@ export function TaskToolExecutionPanel({
   client,
   onTaskRefresh,
   onExecutionBusyChange,
+  onRecordVerification,
+  verificationBusy,
   task,
 }: TaskToolExecutionPanelProps) {
   const historyRepository = useMemo(
@@ -278,9 +287,292 @@ export function TaskToolExecutionPanel({
             })}
           </ol>
         )}
+
       </section>
+
+      {canAccessWorkspace && (
+        <TaskHumanVerificationPanel
+          history={history}
+          historyError={historyError}
+          historyLoading={historyLoading}
+          onRecordVerification={onRecordVerification}
+          task={task}
+          busy={verificationBusy}
+        />
+      )}
     </>
   );
+}
+
+interface TaskHumanVerificationPanelProps {
+  readonly history: readonly ToolExecutionHistoryEntry[];
+  readonly historyError: string;
+  readonly historyLoading: boolean;
+  readonly onRecordVerification: TaskToolExecutionPanelProps['onRecordVerification'];
+  readonly task: PersistedTask;
+  readonly busy: boolean;
+}
+
+const INVOICE_VERIFICATION_FIELDS = [
+  { key: 'invoiceNumber', label: 'Invoice number' },
+  { key: 'invoiceDate', label: 'Invoice date' },
+  { key: 'vendor', label: 'Vendor' },
+  { key: 'description', label: 'Description' },
+  { key: 'currency', label: 'Currency' },
+  { key: 'subtotal', label: 'Subtotal' },
+  { key: 'taxAmount', label: 'Tax amount' },
+  { key: 'totalAmount', label: 'Grand total' },
+] as const;
+
+function TaskHumanVerificationPanel({
+  history,
+  onRecordVerification,
+  task,
+  busy,
+  historyError,
+  historyLoading,
+}: TaskHumanVerificationPanelProps) {
+  const [evidenceReference, setEvidenceReference] = useState('');
+  const [summary, setSummary] = useState('');
+  const [sourceCompared, setSourceCompared] = useState(false);
+  const [validationError, setValidationError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const verificationEvent = [...task.workflow.events]
+    .reverse()
+    .find((event): event is Extract<WorkflowEvent, { readonly type: 'verification.recorded' }> =>
+      event.type === 'verification.recorded' &&
+      event.attempt === task.workflow.task.attempt,
+    );
+  const latestExecution = history.find((entry) => entry.status === 'succeeded' && entry.output !== null);
+
+  if (task.workflow.task.status === 'Verifying') {
+    const invoiceFields = latestExecution
+      ? readInvoiceVerificationFields(latestExecution)
+      : null;
+    const sourceFileName = latestExecution && isRecord(latestExecution.output) &&
+      typeof latestExecution.output.fileName === 'string'
+      ? latestExecution.output.fileName
+      : null;
+
+    async function submit(passed: boolean) {
+      if (busy || submitting || historyLoading || historyError) return;
+      if (!latestExecution) {
+        setValidationError('A successful saved tool execution is required before human verification.');
+        return;
+      }
+      const reference = evidenceReference.trim();
+      const note = summary.trim();
+      if (!sourceCompared) {
+        setValidationError('Confirm that you compared the saved result with its source evidence.');
+        return;
+      }
+      if (!reference) {
+        setValidationError('Enter the source file or evidence reference you checked.');
+        return;
+      }
+      if (!passed && !note) {
+        setValidationError('Add a note explaining why verification failed.');
+        return;
+      }
+
+      setValidationError('');
+      setSubmitting(true);
+      try {
+        await onRecordVerification({
+          passed,
+          evidenceReference: reference,
+          summary: note,
+        });
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
+    return (
+      <section className="task-verification" aria-labelledby="task-verification-title">
+        <header className="task-verification__heading">
+          <div>
+            <p className="eyebrow">Final workflow step</p>
+            <h3 id="task-verification-title">Human verification</h3>
+          </div>
+          <span className="task-verification__status">Required</span>
+        </header>
+        <p className="task-verification__description">
+          Check the saved result against the original evidence in Task attachments above.
+          The workflow will remain in Verifying until a person records a decision here.
+        </p>
+
+        {historyLoading ? (
+          <p role="status" className="task-verification__source">
+            Loading saved execution results before verification…
+          </p>
+        ) : historyError ? (
+          <p role="alert" className="error-message">
+            Saved execution history could not be loaded. Refresh the task before recording verification.
+          </p>
+        ) : latestExecution ? (
+          <div className="task-verification__result">
+            <div className="task-verification__result-heading">
+              <strong>{toolName(latestExecution.toolId)}</strong>
+              <span>v{latestExecution.toolVersion}</span>
+            </div>
+            {sourceFileName && <p className="task-verification__source">Source file: {sourceFileName}</p>}
+            {invoiceFields ? (
+              <div className="task-verification__table-wrap">
+                <table className="task-verification__table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Extracted field</th>
+                      <th scope="col">Saved value</th>
+                      <th scope="col">Model flag</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {invoiceFields.map((field) => (
+                      <tr key={field.key}>
+                        <th scope="row">{field.label}</th>
+                        <td>{formatVerificationValue(field.value)}</td>
+                        <td>{field.needsReview ? 'Needs review' : 'No flag'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <details className="task-verification__generic-result">
+                <summary>Open the saved tool result</summary>
+                <pre>{JSON.stringify(latestExecution.output, null, 2)}</pre>
+              </details>
+            )}
+          </div>
+        ) : (
+          <p className="task-verification__source">
+            No successful tool result is saved for this task. Check the relevant task attachment
+            or other evidence before recording a decision.
+          </p>
+        )}
+
+        <form
+          className="task-verification__form"
+          onSubmit={(event) => event.preventDefault()}
+        >
+          <label className="task-verification__check">
+            <input
+              checked={sourceCompared}
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution}
+              onChange={(event) => {
+                setSourceCompared(event.target.checked);
+                setValidationError('');
+              }}
+              type="checkbox"
+            />
+            <span>I compared the saved result with the original source evidence.</span>
+          </label>
+          <label>
+            Evidence reference
+            <input
+              autoComplete="off"
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution}
+              onChange={(event) => {
+                setEvidenceReference(event.target.value);
+                setValidationError('');
+              }}
+              placeholder="e.g. invoice.pdf, page 1"
+              required
+              value={evidenceReference}
+            />
+          </label>
+          <label>
+            Verification notes <span className="optional-label">Optional for a pass; required for a failure</span>
+            <textarea
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution}
+              onChange={(event) => {
+                setSummary(event.target.value);
+                setValidationError('');
+              }}
+              placeholder="Record corrections checked, exceptions, or why the result did not match…"
+              rows={3}
+              value={summary}
+            />
+          </label>
+          {validationError && <p className="error-message" role="alert">{validationError}</p>}
+          <div className="task-verification__actions">
+            <button
+              className="button"
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution || !sourceCompared || !evidenceReference.trim()}
+              onClick={() => void submit(true)}
+              type="button"
+            >
+              {busy || submitting ? 'Saving verification…' : 'Confirm and complete task'}
+            </button>
+            <button
+              className="button button--danger"
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !latestExecution || !sourceCompared || !evidenceReference.trim() || !summary.trim()}
+              onClick={() => void submit(false)}
+              type="button"
+            >
+              Mark verification failed
+            </button>
+          </div>
+        </form>
+      </section>
+    );
+  }
+
+  if (verificationEvent && (
+    task.workflow.task.status === 'Completed' ||
+    task.workflow.task.status === 'Failed'
+  )) {
+    return (
+      <section className="task-verification task-verification--recorded" aria-labelledby="task-verification-title">
+        <header className="task-verification__heading">
+          <div>
+            <p className="eyebrow">Final workflow step</p>
+            <h3 id="task-verification-title">Human verification recorded</h3>
+          </div>
+          <span className={"task-verification__outcome" + (verificationEvent.result.passed ? ' is-passed' : ' is-failed')}>
+            {verificationEvent.result.passed ? 'Passed' : 'Failed'}
+          </span>
+        </header>
+        <p className="task-verification__source">
+          Recorded {new Date(verificationEvent.result.verifiedAt).toLocaleString()}.
+        </p>
+        <p><strong>Evidence:</strong> {verificationEvent.result.evidenceReference}</p>
+        {verificationEvent.result.summary && <p>{verificationEvent.result.summary}</p>}
+      </section>
+    );
+  }
+
+  return null;
+}
+
+function readInvoiceVerificationFields(entry: ToolExecutionHistoryEntry) {
+  if (entry.toolId !== 'invoice-document-extract' || !isRecord(entry.output) ||
+    !isRecord(entry.output.fields)) {
+    return null;
+  }
+  const fields = entry.output.fields;
+  const rows = INVOICE_VERIFICATION_FIELDS.map(({ key, label }) => {
+    const field = fields[key];
+    return isRecord(field) &&
+      (typeof field.value === 'string' || typeof field.value === 'number' || field.value === null)
+      ? {
+          key,
+          label,
+          value: field.value,
+          needsReview: field.needsReview === true,
+        }
+      : null;
+  });
+  return rows.every((row) => row !== null)
+    ? rows as { key: (typeof INVOICE_VERIFICATION_FIELDS)[number]['key']; label: string; value: string | number | null; needsReview: boolean }[]
+    : null;
+}
+
+function formatVerificationValue(value: string | number | null): string {
+  if (value === null || value === '') return 'Not extracted';
+  return String(value);
 }
 
 function invoiceReviewFileId(entry: ToolExecutionHistoryEntry): string | null {

@@ -274,8 +274,9 @@ describe('TaskToolExecutionPanel', () => {
     }]);
     render(<PanelHarness client={client} initialStatus="Verifying" />);
 
-    expect(await screen.findByText('Echo')).toBeInTheDocument();
-    expect(screen.getByText('Echo').parentElement).toHaveTextContent(/v\s*1\.0\.0/);
+    const echoLabels = await screen.findAllByText('Echo');
+    expect(echoLabels[0]).toBeInTheDocument();
+    expect(echoLabels[0].parentElement).toHaveTextContent(/v\s*1\.0\.0/);
     expect(screen.getByText(/"value": "saved"/)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Tool execution' })).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Tool' })).not.toBeInTheDocument();
@@ -375,7 +376,7 @@ describe('TaskToolExecutionPanel', () => {
     await waitFor(() => expect(screen.getByRole('checkbox', {
       name: 'I compared the saved result with the original source evidence.',
     })).toBeEnabled());
-    expect(screen.getByText('invoice.pdf')).toBeInTheDocument();
+    expect(screen.getByText(/Source file: invoice\.pdf/)).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: 'INV-1' })).toBeInTheDocument();
 
     const confirmButton = screen.getByRole('button', { name: 'Confirm and complete task' });

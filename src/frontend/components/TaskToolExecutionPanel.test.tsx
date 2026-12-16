@@ -372,6 +372,9 @@ describe('TaskToolExecutionPanel', () => {
     );
 
     expect(await screen.findByRole('heading', { name: 'Human verification' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('checkbox', {
+      name: 'I compared the saved result with the original source evidence.',
+    })).toBeEnabled());
     expect(screen.getByText('invoice.pdf')).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: 'INV-1' })).toBeInTheDocument();
 
@@ -405,9 +408,11 @@ describe('TaskToolExecutionPanel', () => {
     );
 
     await screen.findByRole('heading', { name: 'Human verification' });
-    fireEvent.click(screen.getByRole('checkbox', {
+    const comparisonCheckbox = screen.getByRole('checkbox', {
       name: 'I compared the saved result with the original source evidence.',
-    }));
+    });
+    await waitFor(() => expect(comparisonCheckbox).toBeEnabled());
+    fireEvent.click(comparisonCheckbox);
     fireEvent.change(screen.getByRole('textbox', { name: 'Evidence reference' }), {
       target: { value: 'source.pdf, page 1' },
     });

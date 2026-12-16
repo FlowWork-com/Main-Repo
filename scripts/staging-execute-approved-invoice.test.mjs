@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evaluateSyntheticInvoice, provesPinnedSecondMemberApproval } from './staging-execute-approved-invoice.mjs';
+import {
+  evaluateSyntheticInvoice,
+  provesPinnedSecondMemberApproval,
+} from './staging-execute-approved-invoice.mjs';
 
 const expectedFields = {
   invoiceNumber: { value: 'SYNTH-INV-0001', confidenceEstimate: 0.99 },
@@ -63,7 +66,6 @@ test('rejects malformed output', () => {
   assert.equal(result.accepted, false);
   assert.equal(result.matchedFields, 0);
 });
-
 
 test('proves approval from the original six-event prefix when later task events exist', () => {
   const events = [

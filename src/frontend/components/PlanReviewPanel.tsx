@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { TaskExecutionPerformancePanel } from './TaskExecutionPerformancePanel';
 import { createMvpTools } from '../../tools/mvpTools';
 import { ToolRegistry } from '../../tools/toolRegistry';
 import { PlannerError, validatePlan, type WorkflowPlan } from '../../planning/planning';
@@ -39,6 +40,9 @@ export function PlanReviewPanel({
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [runId, setRunId] = useState('');
+  const [runWorkspaceId, setRunWorkspaceId] = useState('');
+  const [runStartedAt, setRunStartedAt] = useState('');
+  const [runCompletedAt, setRunCompletedAt] = useState<string | null>(null);
   const [runStatus, setRunStatus] = useState<'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | ''>('');
   const [runPauseReason, setRunPauseReason] = useState('');
   const [stepStatuses, setStepStatuses] = useState<Record<string, string>>({});
@@ -72,6 +76,9 @@ export function PlanReviewPanel({
       .then((run) => {
         if (!active) return;
         setRunId(run?.id ?? '');
+        setRunWorkspaceId(run?.workspaceId ?? '');
+        setRunStartedAt(run?.startedAt ?? '');
+        setRunCompletedAt(run?.completedAt ?? null);
         setRunStatus(run?.status ?? '');
         setRunPauseReason(run?.pauseReason ?? '');
         setStepStatuses(run?.steps ?? {});
@@ -90,6 +97,9 @@ export function PlanReviewPanel({
         const run = await loadLatestRun(client, taskId, proposalId);
         if (!active || !run) return;
         setRunId(run.id);
+        setRunWorkspaceId(run.workspaceId);
+        setRunStartedAt(run.startedAt);
+        setRunCompletedAt(run.completedAt);
         setRunStatus(run.status);
         setRunPauseReason(run.pauseReason);
         setStepStatuses(run.steps);
@@ -143,6 +153,9 @@ export function PlanReviewPanel({
       setRunId(data.id);
       setRunStatus(data.status);
       const run = await loadLatestRun(client, taskId, proposal.id);
+      setRunWorkspaceId(run?.workspaceId ?? '');
+      setRunStartedAt(run?.startedAt ?? '');
+      setRunCompletedAt(run?.completedAt ?? null);
       setStepStatuses(run?.steps ?? Object.fromEntries(proposal.plan.steps.map((step) => [step.id, 'pending'])));
       setRunPauseReason(run?.pauseReason ?? '');
       if (data.status === 'running') {
@@ -195,6 +208,9 @@ export function PlanReviewPanel({
       }
       const run = await loadLatestRun(client, taskId, proposal?.id ?? '');
       if (run) {
+        setRunWorkspaceId(run.workspaceId);
+        setRunStartedAt(run.startedAt);
+        setRunCompletedAt(run.completedAt);
         setRunStatus(run.status);
         setRunPauseReason(run.pauseReason);
         setStepStatuses(run.steps);
@@ -339,6 +355,17 @@ export function PlanReviewPanel({
               <p className="notice">The worker advances one validated step per bounded invocation. Progress is persisted server-side, and a completed run moves the workflow to verification, not directly to Completed. A currently running external action may finish before pause or cancellation takes effect.</p>
             </div>
           )}
+          {proposal.decision === 'accepted' && runId && runWorkspaceId && runStartedAt && (
+            <TaskExecutionPerformancePanel
+              client={client}
+              taskId={taskId}
+              workspaceId={runWorkspaceId}
+              planRunId={runId}
+              startedAt={runStartedAt}
+              completedAt={runCompletedAt}
+              runStatus={runStatus || 'running'}
+            />
+          )}
           {proposal.decision === 'proposed' && taskStatus === 'Planning' && (
             <div className="task-actions">
               <button className="button button--danger" disabled={busy} onClick={() => void decide('rejected')} type="button">
@@ -364,10 +391,10 @@ async function loadLatestRun(
   client: SupabaseClient,
   taskId: string,
   planId: string,
-): Promise<{ readonly id: string; readonly status: 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled'; readonly pauseReason: string; readonly steps: Record<string, string> } | null> {
+): Promise<{ readonly id: string; readonly workspaceId: string; readonly status: 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled'; readonly pauseReason: string; readonly steps: Record<string, string>; readonly startedAt: string; readonly completedAt: string | null } | null> {
   const { data: run, error } = await client
     .from('workflow_plan_runs')
-    .select('id, status, pause_reason')
+    .select('id, workspace_id, status, pause_reason, started_at, completed_at')
     .eq('task_id', taskId)
     .eq('plan_id', planId)
     .order('created_at', { ascending: false })
@@ -389,7 +416,15 @@ async function loadLatestRun(
       steps[row.step_id] = row.status;
     }
   }
-  return { id: run.id, status: run.status as 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled', pauseReason: typeof run.pause_reason === 'string' ? run.pause_reason : '', steps };
+  return {
+    id: run.id,
+    workspaceId: typeof run.workspace_id === 'string' ? run.workspace_id : '',
+    status: run.status as 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled',
+    pauseReason: typeof run.pause_reason === 'string' ? run.pause_reason : '',
+    steps,
+    startedAt: typeof run.started_at === 'string' ? run.started_at : '',
+    completedAt: typeof run.completed_at === 'string' ? run.completed_at : null,
+  };
 }
 
 async function loadLatestPlan(client: SupabaseClient, taskId: string): Promise<PersistedPlan | null> {

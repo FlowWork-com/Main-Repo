@@ -5,6 +5,7 @@ import { TaskExecutionPerformancePanel } from './TaskExecutionPerformancePanel';
 
 const workspaceId = '42000000-0000-4000-8000-000000000001';
 const taskId = '43000000-0000-4000-8000-000000000001';
+const planRunId = '54000000-0000-4000-8000-000000000001';
 
 function createClient(rows: readonly Record<string, unknown>[] = [], shouldFail = false) {
   const query = { select: vi.fn(), eq: vi.fn(), order: vi.fn(), limit: vi.fn() };
@@ -28,43 +29,46 @@ const metric = {
   duration_ms: 8_000,
   preparation_duration_ms: 350,
   tool_execution_duration_ms: 8_650,
-  input_tokens: 120,
-  output_tokens: 20,
   total_tokens: 140,
-  occurred_at: '2026-12-16T14:00:00.000Z',
+  occurred_at: '2026-12-16T14:00:08.000Z',
+};
+
+const props = {
+  taskId,
+  workspaceId,
+  planRunId,
+  startedAt: '2026-12-16T14:00:00.000Z',
+  completedAt: '2026-12-16T14:00:10.000Z',
+  runStatus: 'succeeded' as const,
 };
 
 describe('TaskExecutionPerformancePanel', () => {
-  it('shows the separate browser, preparation, provider and tool timings', async () => {
+  it('shows durable end-to-end Run Work time and correlated provider stage timings', async () => {
     const { client, from, query } = createClient([metric]);
-    render(<TaskExecutionPerformancePanel client={client} taskId={taskId} workspaceId={workspaceId}
-      refreshKey={1} requestRoundTripMs={9_420} />);
+    render(<TaskExecutionPerformancePanel client={client} {...props} />);
     expect(await screen.findByRole('heading', { name: 'Performance breakdown' })).toBeInTheDocument();
-    expect(screen.getByText('9.42 s')).toBeInTheDocument();
+    expect(screen.getByText('10.00 s')).toBeInTheDocument();
     expect(screen.getByText('350 ms')).toBeInTheDocument();
     expect(screen.getByText('8.00 s')).toBeInTheDocument();
     expect(screen.getByText('8.65 s')).toBeInTheDocument();
-    expect(screen.getByText('140')).toBeInTheDocument();
+    expect(screen.getByText('invoice extraction')).toBeInTheDocument();
     expect(screen.getByText('Succeeded')).toBeInTheDocument();
     expect(from).toHaveBeenCalledWith('provider_call_metrics');
     expect(query.eq).toHaveBeenCalledWith('workspace_id', workspaceId);
     expect(query.eq).toHaveBeenCalledWith('task_id', taskId);
-    expect(query.eq).toHaveBeenCalledWith('stage', 'invoice_extraction');
-    expect(query.limit).toHaveBeenCalledWith(5);
+    expect(query.eq).toHaveBeenCalledWith('run_id', planRunId);
   });
 
-  it('shows an empty state before the first invoice timing record exists', async () => {
+  it('shows an empty state when the plan run has no provider timing record yet', async () => {
     const { client } = createClient([]);
-    render(<TaskExecutionPerformancePanel client={client} taskId={taskId} workspaceId={workspaceId}
-      refreshKey={0} requestRoundTripMs={null} />);
-    expect(await screen.findByText(/No invoice timing records yet/)).toBeInTheDocument();
+    render(<TaskExecutionPerformancePanel client={client} {...props} />);
+    expect(await screen.findByText(/No provider timing records have been saved/)).toBeInTheDocument();
   });
 
   it('does not expose raw database errors', async () => {
     const { client } = createClient([], true);
-    render(<TaskExecutionPerformancePanel client={client} taskId={taskId} workspaceId={workspaceId}
-      refreshKey={0} requestRoundTripMs={null} />);
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Performance metrics could not be loaded/);
+    render(<TaskExecutionPerformancePanel client={client} {...props} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Provider timing details could not be loaded/);
     expect(screen.getByRole('alert')).not.toHaveTextContent('private database error');
   });
 });

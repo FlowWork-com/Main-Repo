@@ -40,20 +40,9 @@ function createClient(rows: readonly Record<string, unknown>[] = []) {
   query.eq.mockReturnValue(query);
   query.order.mockResolvedValue({ data: rows, error: null });
   query.limit.mockResolvedValue({ data: [], error: null });
-  const metricsQuery: HistoryQuery = {
-    select: vi.fn(),
-    eq: vi.fn(),
-    order: vi.fn(),
-    limit: vi.fn(),
-  };
-  metricsQuery.select.mockReturnValue(metricsQuery);
-  metricsQuery.eq.mockReturnValue(metricsQuery);
-  metricsQuery.order.mockReturnValue(metricsQuery);
-  metricsQuery.limit.mockResolvedValue({ data: [], error: null });
   const rpc = vi.fn().mockResolvedValue({ data: null, error: null });
-  const from = vi.fn((table: string) => table === 'provider_call_metrics' ? metricsQuery : query);
-  const client = { from, rpc } as unknown as SupabaseClient;
-  return { client, query, metricsQuery, rpc };
+  const client = { from: vi.fn(() => query), rpc } as unknown as SupabaseClient;
+  return { client, query, rpc };
 }
 
 function taskWithStatus(status: WorkflowStatus): PersistedTask {

@@ -55,7 +55,7 @@ function createClient(initialDecision: 'proposed' | 'accepted' | 'rejected' = 'p
       maybeSingle: vi.fn(async () => {
         if (table === 'workflow_plans') return { data: record, error: null };
         if (table === 'workflow_plan_runs' && hasRun) {
-          return { data: { id: runId, status: 'running' }, error: null };
+          return { data: { id: runId, workspace_id: '42000000-0000-4000-8000-000000000001', status: 'running', pause_reason: null, started_at: '2026-12-16T14:00:00.000Z', completed_at: null }, error: null };
         }
         return { data: null, error: null };
       }),

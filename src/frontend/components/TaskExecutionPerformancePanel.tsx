@@ -20,72 +20,92 @@ interface TaskExecutionPerformancePanelProps {
   readonly client: SupabaseClient;
   readonly taskId: string;
   readonly workspaceId: string;
-  readonly refreshKey: number;
-  readonly requestRoundTripMs: number | null;
+  readonly planRunId: string;
+  readonly startedAt: string;
+  readonly completedAt: string | null;
+  readonly runStatus: 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled';
 }
 
 export function TaskExecutionPerformancePanel({
-  client, taskId, workspaceId, refreshKey, requestRoundTripMs,
+  client, taskId, workspaceId, planRunId, startedAt, completedAt, runStatus,
 }: TaskExecutionPerformancePanelProps) {
   const [rows, setRows] = useState<ProviderMetricRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     let active = true;
     async function load() {
-      setLoading(true);
-      setError('');
       try {
         const result = await client
           .from('provider_call_metrics')
-          .select('id, stage, provider_id, model_id, outcome, duration_ms, preparation_duration_ms, tool_execution_duration_ms, input_tokens, output_tokens, total_tokens, occurred_at')
+          .select('id, stage, provider_id, model_id, outcome, duration_ms, preparation_duration_ms, tool_execution_duration_ms, total_tokens, occurred_at')
           .eq('workspace_id', workspaceId)
           .eq('task_id', taskId)
-          .eq('stage', 'invoice_extraction')
-          .order('occurred_at', { ascending: false })
-          .limit(5);
+          .eq('run_id', planRunId)
+          .order('occurred_at', { ascending: true })
+          .limit(10);
         if (result.error) throw new Error('metrics unavailable');
-        if (active) setRows((result.data ?? []) as ProviderMetricRow[]);
-      } catch {
         if (active) {
-          setRows([]);
-          setError('Performance metrics could not be loaded. Refresh after the database update is applied.');
+          setRows((result.data ?? []) as ProviderMetricRow[]);
+          setError('');
         }
+      } catch {
+        if (active) setError('Provider timing details could not be loaded. Refresh the task to retry.');
       } finally {
         if (active) setLoading(false);
       }
     }
     void load();
-    return () => { active = false; };
-  }, [client, refreshKey, taskId, workspaceId]);
+    if (runStatus !== 'running') return () => { active = false; };
+    const timer = setInterval(() => { void load(); }, 2_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [client, planRunId, runStatus, taskId, workspaceId]);
+
+  useEffect(() => {
+    if (runStatus !== 'running') return;
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [runStatus]);
+
+  const startMs = Date.parse(startedAt);
+  const finishMs = completedAt ? Date.parse(completedAt) : now;
+  const elapsedMs = Number.isFinite(startMs) && Number.isFinite(finishMs)
+    ? Math.max(0, finishMs - startMs)
+    : null;
 
   return (
     <section className="task-performance" aria-labelledby="task-performance-title">
       <header className="task-performance__heading">
         <div>
-          <p className="eyebrow">Invoice processing</p>
+          <p className="eyebrow">Run Work · timing</p>
           <h3 id="task-performance-title">Performance breakdown</h3>
         </div>
       </header>
       <p className="task-performance__intro">
-        Target: under 10 seconds for a short invoice. These timings show where the time is spent;
-        they do not imply a speed improvement until measured on real runs.
+        Target: under 10 seconds for a short invoice. The end-to-end figure uses durable Run Work
+        start and completion timestamps, not a single tool request.
       </p>
-      <div className="task-performance__summary" aria-label="Latest request timing">
+      <div className="task-performance__summary" aria-label="End-to-end workflow timing">
         <article className="task-performance__stat">
-          <span>Browser round trip</span>
-          <strong>{requestRoundTripMs === null ? '—' : formatDuration(requestRoundTripMs)}</strong>
-          <small>Run button request to server response; current browser session only.</small>
+          <span>End-to-end Run Work</span>
+          <strong>{elapsedMs === null ? 'Not available' : formatDuration(elapsedMs)}</strong>
+          <small>{completedAt ? 'Server-recorded start to finish.' :
+            runStatus === 'paused' ? 'Run is paused; elapsed wall-clock time includes the pause.' :
+            'Elapsed wall-clock time; updates while the run is active.'}</small>
         </article>
       </div>
       {loading ? (
-        <p className="task-performance__empty" role="status">Loading invoice timing records…</p>
+        <p className="task-performance__empty" role="status">Loading provider timing details…</p>
       ) : error ? (
         <p className="task-performance__error" role="alert">{error}</p>
       ) : rows.length === 0 ? (
         <p className="task-performance__empty">
-          No invoice timing records yet. Run an invoice extraction to collect the first breakdown.
+          No provider timing records have been saved for this plan run yet.
         </p>
       ) : (
         <>
@@ -93,7 +113,7 @@ export function TaskExecutionPerformancePanel({
             <table className="task-performance__table">
               <thead>
                 <tr>
-                  <th scope="col">Run</th>
+                  <th scope="col">Stage</th>
                   <th scope="col">Provider / model</th>
                   <th scope="col">PDF/image prep</th>
                   <th scope="col">Provider response</th>
@@ -105,12 +125,12 @@ export function TaskExecutionPerformancePanel({
               <tbody>
                 {rows.map((row) => (
                   <tr key={row.id}>
-                    <td>{new Date(row.occurred_at).toLocaleString()}</td>
+                    <td>{row.stage.replaceAll('_', ' ')}</td>
                     <td>{row.provider_id}{row.model_id ? ` / ${row.model_id}` : ''}</td>
-                    <td>{row.preparation_duration_ms === null ? 'Not captured' : formatDuration(row.preparation_duration_ms)}</td>
+                    <td>{row.preparation_duration_ms === null ? '—' : formatDuration(row.preparation_duration_ms)}</td>
                     <td>{formatDuration(row.duration_ms)}</td>
-                    <td>{row.tool_execution_duration_ms === null ? 'Not captured' : formatDuration(row.tool_execution_duration_ms)}</td>
-                    <td>{row.total_tokens === null ? 'Not reported' : row.total_tokens.toLocaleString()}</td>
+                    <td>{row.tool_execution_duration_ms === null ? '—' : formatDuration(row.tool_execution_duration_ms)}</td>
+                    <td>{row.total_tokens === null ? '—' : row.total_tokens.toLocaleString()}</td>
                     <td className={`task-performance__outcome task-performance__outcome--${row.outcome}`}>
                       {row.outcome === 'succeeded' ? 'Succeeded' : 'Failed'}
                     </td>
@@ -120,9 +140,9 @@ export function TaskExecutionPerformancePanel({
             </table>
           </div>
           <p className="task-performance__note">
-            PDF/image prep includes local PDF rendering and image encoding. Provider response is the
-            external model request. Tool execution total includes file loading, preparation, provider
-            processing and result normalization; it excludes later workflow persistence and refresh.
+            Provider response is external model latency. PDF/image preparation covers local source
+            rendering and encoding. Tool total includes file loading, preparation, provider processing
+            and result normalization. The Run Work total also includes orchestration and saved workflow transitions.
           </p>
         </>
       )}

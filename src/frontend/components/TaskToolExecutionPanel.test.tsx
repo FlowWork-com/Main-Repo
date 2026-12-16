@@ -281,7 +281,7 @@ describe('TaskToolExecutionPanel', () => {
     const echoLabel = await within(historySection).findByText('Echo');
     expect(echoLabel).toBeInTheDocument();
     expect(echoLabel.parentElement).toHaveTextContent(/v\s*1\.0\.0/);
-    expect(screen.getByText(/"value": "saved"/)).toBeInTheDocument();
+    expect(within(historySection).getByText(/"value": "saved"/)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Tool execution' })).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Tool' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Run Echo' })).not.toBeInTheDocument();

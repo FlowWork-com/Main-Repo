@@ -278,7 +278,7 @@ describe('TaskToolExecutionPanel', () => {
     render(<PanelHarness client={client} initialStatus="Verifying" />);
 
     const historySection = screen.getByRole('region', { name: 'Saved execution history' });
-    const echoLabel = within(historySection).getByText('Echo');
+    const echoLabel = await within(historySection).findByText('Echo');
     expect(echoLabel).toBeInTheDocument();
     expect(echoLabel.parentElement).toHaveTextContent(/v\s*1\.0\.0/);
     expect(screen.getByText(/"value": "saved"/)).toBeInTheDocument();

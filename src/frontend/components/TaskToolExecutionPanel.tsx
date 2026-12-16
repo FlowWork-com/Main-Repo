@@ -12,6 +12,7 @@ import { isPersistableJson } from '../../tools/contracts';
 import { InvoiceExtractionFeedbackForm } from './InvoiceExtractionFeedbackForm';
 import { MVP_TOOL_UI_METADATA } from '../../tools/toolMetadata';
 import type { PersistedTask } from '../../backend/workflowRepository';
+import type { WorkflowEvent } from '../../workflow/workflow';
 
 interface TaskToolExecutionPanelProps {
   readonly canAccessWorkspace: boolean;
@@ -292,6 +293,8 @@ export function TaskToolExecutionPanel({
       {canAccessWorkspace && (
         <TaskHumanVerificationPanel
           history={history}
+          historyError={historyError}
+          historyLoading={historyLoading}
           onRecordVerification={onRecordVerification}
           task={task}
           busy={verificationBusy}
@@ -303,6 +306,8 @@ export function TaskToolExecutionPanel({
 
 interface TaskHumanVerificationPanelProps {
   readonly history: readonly ToolExecutionHistoryEntry[];
+  readonly historyError: string;
+  readonly historyLoading: boolean;
   readonly onRecordVerification: TaskToolExecutionPanelProps['onRecordVerification'];
   readonly task: PersistedTask;
   readonly busy: boolean;
@@ -324,6 +329,8 @@ function TaskHumanVerificationPanel({
   onRecordVerification,
   task,
   busy,
+  historyError,
+  historyLoading,
 }: TaskHumanVerificationPanelProps) {
   const [evidenceReference, setEvidenceReference] = useState('');
   const [summary, setSummary] = useState('');
@@ -333,8 +340,10 @@ function TaskHumanVerificationPanel({
 
   const verificationEvent = [...task.workflow.events]
     .reverse()
-    .find((event) => event.type === 'verification.recorded' &&
-      event.attempt === task.workflow.task.attempt);
+    .find((event): event is Extract<WorkflowEvent, { readonly type: 'verification.recorded' }> =>
+      event.type === 'verification.recorded' &&
+      event.attempt === task.workflow.task.attempt,
+    );
   const latestExecution = history.find((entry) => entry.status === 'succeeded' && entry.output !== null);
 
   if (task.workflow.task.status === 'Verifying') {
@@ -347,7 +356,7 @@ function TaskHumanVerificationPanel({
       : null;
 
     async function submit(passed: boolean) {
-      if (busy || submitting) return;
+      if (busy || submitting || historyLoading || historyError) return;
       const reference = evidenceReference.trim();
       const note = summary.trim();
       if (!sourceCompared) {
@@ -390,7 +399,15 @@ function TaskHumanVerificationPanel({
           The workflow will remain in Verifying until a person records a decision here.
         </p>
 
-        {latestExecution ? (
+        {historyLoading ? (
+          <p role="status" className="task-verification__source">
+            Loading saved execution results before verification…
+          </p>
+        ) : historyError ? (
+          <p role="alert" className="error-message">
+            Saved execution history could not be loaded. Refresh the task before recording verification.
+          </p>
+        ) : latestExecution ? (
           <div className="task-verification__result">
             <div className="task-verification__result-heading">
               <strong>{toolName(latestExecution.toolId)}</strong>
@@ -439,7 +456,7 @@ function TaskHumanVerificationPanel({
           <label className="task-verification__check">
             <input
               checked={sourceCompared}
-              disabled={busy || submitting}
+              disabled={busy || submitting || historyLoading || Boolean(historyError)}
               onChange={(event) => {
                 setSourceCompared(event.target.checked);
                 setValidationError('');
@@ -452,7 +469,7 @@ function TaskHumanVerificationPanel({
             Evidence reference
             <input
               autoComplete="off"
-              disabled={busy || submitting}
+              disabled={busy || submitting || historyLoading || Boolean(historyError)}
               onChange={(event) => {
                 setEvidenceReference(event.target.value);
                 setValidationError('');
@@ -465,7 +482,7 @@ function TaskHumanVerificationPanel({
           <label>
             Verification notes <span className="optional-label">Optional for a pass; required for a failure</span>
             <textarea
-              disabled={busy || submitting}
+              disabled={busy || submitting || historyLoading || Boolean(historyError)}
               onChange={(event) => {
                 setSummary(event.target.value);
                 setValidationError('');
@@ -479,7 +496,7 @@ function TaskHumanVerificationPanel({
           <div className="task-verification__actions">
             <button
               className="button"
-              disabled={busy || submitting || !sourceCompared || !evidenceReference.trim()}
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !sourceCompared || !evidenceReference.trim()}
               onClick={() => void submit(true)}
               type="button"
             >
@@ -487,7 +504,7 @@ function TaskHumanVerificationPanel({
             </button>
             <button
               className="button button--danger"
-              disabled={busy || submitting || !sourceCompared || !evidenceReference.trim() || !summary.trim()}
+              disabled={busy || submitting || historyLoading || Boolean(historyError) || !sourceCompared || !evidenceReference.trim() || !summary.trim()}
               onClick={() => void submit(false)}
               type="button"
             >

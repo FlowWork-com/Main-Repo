@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evaluateSyntheticInvoice } from './staging-execute-approved-invoice.mjs';
+import {
+  evaluateSyntheticInvoice,
+  provesPinnedSecondMemberApproval,
+} from './staging-execute-approved-invoice.mjs';
 
 const expectedFields = {
   invoiceNumber: { value: 'SYNTH-INV-0001', confidenceEstimate: 0.99 },
@@ -62,4 +65,48 @@ test('rejects malformed output', () => {
   const result = evaluateSyntheticInvoice({ reviewRequired: true, fields: null });
   assert.equal(result.accepted, false);
   assert.equal(result.matchedFields, 0);
+});
+
+test('proves approval from the original six-event prefix when later task events exist', () => {
+  const events = [
+    { sequence: 1, event_type: 'task.created' },
+    { sequence: 2, event_type: 'status.changed' },
+    { sequence: 3, event_type: 'status.changed' },
+    {
+      sequence: 4,
+      event_type: 'approval.requested',
+      payload: { requestId: '49430d84-46aa-4b02-8556-5c7238706be4' },
+    },
+    {
+      sequence: 5,
+      event_type: 'approval.recorded',
+      actor_id: 'a56d9b0f-9255-4124-8971-ad62be1bd1fd',
+      payload: {
+        result: {
+          requestId: '49430d84-46aa-4b02-8556-5c7238706be4',
+          decision: 'approved',
+          approverId: 'a56d9b0f-9255-4124-8971-ad62be1bd1fd',
+        },
+      },
+    },
+    {
+      sequence: 6,
+      event_type: 'status.changed',
+      actor_id: 'a56d9b0f-9255-4124-8971-ad62be1bd1fd',
+      status_after: 'Running',
+      payload: { from: 'Waiting for approval', to: 'Running' },
+    },
+    {
+      sequence: 7,
+      event_type: 'status.changed',
+      actor_id: '8e38f24d-1ad7-42bc-b31e-941389079424',
+      status_after: 'Verifying',
+      payload: { from: 'Running', to: 'Verifying' },
+    },
+  ];
+
+  assert.equal(provesPinnedSecondMemberApproval(events), true);
+  assert.equal(provesPinnedSecondMemberApproval(events.slice(0, 5)), false);
+  events[4].actor_id = '8e38f24d-1ad7-42bc-b31e-941389079424';
+  assert.equal(provesPinnedSecondMemberApproval(events), false);
 });

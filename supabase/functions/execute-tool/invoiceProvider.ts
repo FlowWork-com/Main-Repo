@@ -103,7 +103,9 @@ export function createGroqQwenInvoiceExtractor(
     externalSignal?: AbortSignal,
     observeProviderCall?: (observation: ProviderCallObservation) => void | Promise<void>,
   ): Promise<unknown> => {
+    const preparationStartedAt = performance.now();
     const imageParts = await createImageParts(file);
+    const preparationDurationMs = Math.max(0, Math.round(performance.now() - preparationStartedAt));
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
     if (externalSignal?.aborted) controller.abort();
@@ -192,6 +194,7 @@ export function createGroqQwenInvoiceExtractor(
             ...(safeModelId(config.modelName) ? { modelId: safeModelId(config.modelName) } : {}),
             outcome,
             durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+            preparationDurationMs,
             retryCount: 0,
             ...usage,
             ...(outcome === 'failed' ? { failureCategory } : {}),
@@ -221,7 +224,9 @@ export function createGeminiInvoiceExtractor(
     externalSignal?: AbortSignal,
     observeProviderCall?: (observation: ProviderCallObservation) => void | Promise<void>,
   ): Promise<unknown> => {
+    const preparationStartedAt = performance.now();
     const imageParts = await createImageParts(file, 'gemini');
+    const preparationDurationMs = Math.max(0, Math.round(performance.now() - preparationStartedAt));
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
     if (externalSignal?.aborted) controller.abort();
@@ -307,6 +312,7 @@ export function createGeminiInvoiceExtractor(
             ...(safeModelId(config.modelName) ? { modelId: safeModelId(config.modelName) } : {}),
             outcome,
             durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+            preparationDurationMs,
             retryCount: 0,
             ...usage,
             ...(outcome === 'failed' ? { failureCategory } : {}),
@@ -344,7 +350,9 @@ export function createCloudflareLlama4ScoutInvoiceExtractor(
     externalSignal?: AbortSignal,
     observeProviderCall?: (observation: ProviderCallObservation) => void | Promise<void>,
   ): Promise<unknown> => {
+    const preparationStartedAt = performance.now();
     const imageParts = await createImageParts(file, 'cloudflare');
+    const preparationDurationMs = Math.max(0, Math.round(performance.now() - preparationStartedAt));
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
     if (externalSignal?.aborted) controller.abort();
@@ -431,6 +439,7 @@ export function createCloudflareLlama4ScoutInvoiceExtractor(
             ...(safeModelId(config.modelName) ? { modelId: safeModelId(config.modelName) } : {}),
             outcome,
             durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+            preparationDurationMs,
             retryCount: 0,
             ...usage,
             ...(outcome === 'failed' ? { failureCategory } : {}),

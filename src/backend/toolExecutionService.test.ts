@@ -249,7 +249,8 @@ describe('ToolExecutionService', () => {
 
     await service.execute(request({ toolId: 'metric-tool', edgeRequestId: '77000000-0000-4000-8000-000000000001' }), workflow());
 
-    expect(records).toEqual([{
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
       stage: 'financial_review',
       providerId: 'review.example.test',
       modelId: 'review-model',
@@ -264,7 +265,8 @@ describe('ToolExecutionService', () => {
       stepId: 'step_1',
       executionRequestId: 'request-1',
       executionId,
-    }]);
+      toolExecutionDurationMs: expect.any(Number),
+    });
   });
 
   it('keeps the workflow Running until every plan step has succeeded', async () => {

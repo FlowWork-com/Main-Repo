@@ -192,3 +192,29 @@ Deno.test("does not use uncertain values or calculated typed values from Clairic
   assertEquals(result.quantity, null);
   assertEquals(result.date, null);
 });
+
+Deno.test("keeps complete Clairic fields from a truncated response without invoking the slow fallback", async () => {
+  let calls = 0;
+  const fetcher: typeof fetch = async (_inputValue, init) => {
+    calls += 1;
+    const body = JSON.parse(String(init?.body));
+    const envelope = clairicEnvelope(String(body.state));
+    envelope.result.truncated = true;
+    (envelope.result.answers.quantity as unknown as Record<string, unknown>)["complete"] = false;
+    return Response.json(envelope);
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(result.invoiceNumber, "123");
+  assertEquals(result.vendor, "Synthetic Supply");
+  assertEquals(result.amount, 1200);
+  assertEquals(result.quantity, null);
+  assertEquals(calls, 1);
+});

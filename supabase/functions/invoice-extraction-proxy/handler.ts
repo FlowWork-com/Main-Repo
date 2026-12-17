@@ -329,6 +329,8 @@ export function createInvoiceExtractionProxyHandler(
           model: CLAIRIC_MODEL_ID,
           durationMs: Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10),
           passes: typeof usage["passes"] === "number" ? usage["passes"] : null,
+          truncated: result["truncated"] === true,
+          nullFieldCount: Object.values(extracted).filter((field) => field === null).length,
           textChars: input.text.length,
           imageCount: input.images.length,
           fallbackUsed: false,
@@ -345,7 +347,9 @@ export function createInvoiceExtractionProxyHandler(
 function parseClairicResponse(value: unknown): Record<string, unknown> | null {
   if (!isRecord(value) || !isRecord(value["result"])) return null;
   const result = value["result"];
-  if (result["truncated"] === true || !isRecord(result["answers"])) return null;
+  // The top-level flag is an aggregate: one incomplete answer marks the whole response as truncated.
+// Keep independently valid fields; the field readers below null out invalid/incomplete answers.
+if (!isRecord(result["answers"])) return null;
   const answers = result["answers"];
   return {
     invoiceNumber: readClairicText(answers["invoiceNumber"]),

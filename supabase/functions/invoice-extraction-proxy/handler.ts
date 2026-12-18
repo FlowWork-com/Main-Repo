@@ -327,7 +327,7 @@ export function createInvoiceExtractionProxyHandler(
       const finalExtracted: Record<string, unknown> = { ...extracted };
       const missingFinancialFields = missingCriticalFinancialFields(finalExtracted);
       const hasVisualEvidence = input.images.length > 0;
-      const hasPrintedFinancialLabels = /\\b(?:qty|quantity|unit\\s*(?:rate|price)|rate\\s*(?:per|\\/)\\s*unit|price\\s*(?:per|\\/)\\s*unit)\\b/i.test(input.text);
+      const hasPrintedFinancialLabels = /\b(?:qty|quantity|unit\\s*(?:rate|price)|rate\\s*(?:per|\\/)\\s*unit|price\\s*(?:per|\\/)\\s*unit)\\b/i.test(input.text);
       let recoveryAttempted = false;
       let recoveryDurationMs = 0;
       let recoveredFinancialFields: string[] = [];
@@ -344,7 +344,7 @@ export function createInvoiceExtractionProxyHandler(
         const recoveryFields = Object.fromEntries(
           missingFinancialFields.map((field) => [field, CLAIRIC_FIELDS[field]]),
         );
-        const recoveryState = state + "\\n\\nFocused recovery: re-read only these printed financial values from the invoice line-item table: " +
+        const recoveryState = state + "\n\nFocused recovery: re-read only these printed financial values from the invoice line-item table: " +
           missingFinancialFields.join(", ") +
           ". Use the same row and column labels, prioritize the supplied page images for table layout, never calculate or infer a value, and return null if the printed value is not legible.";
 

@@ -327,7 +327,7 @@ export function createInvoiceExtractionProxyHandler(
       const finalExtracted: Record<string, unknown> = { ...extracted };
       const missingFinancialFields = missingCriticalFinancialFields(finalExtracted);
       const hasVisualEvidence = input.images.length > 0;
-      const hasPrintedFinancialLabels = /\b(?:qty|quantity|unit\\s*(?:rate|price)|rate\\s*(?:per|\\/)\\s*unit|price\\s*(?:per|\\/)\\s*unit)\\b/i.test(input.text);
+      const hasPrintedFinancialLabels = /\b(?:qty|quantity|unit\s*(?:rate|price)|rate\s*(?:per|\/)\s*unit|price\s*(?:per|\/)\s*unit)\b/i.test(input.text);
       let recoveryAttempted = false;
       let recoveryDurationMs = 0;
       let recoveredFinancialFields: string[] = [];

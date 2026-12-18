@@ -83,6 +83,8 @@ const MAX_TEXT_CHARS = 50_000;
 const MAX_IMAGE_CHARS = 2_500_000;
 const MAX_RESPONSE_BYTES = 65_536;
 const REQUEST_TIMEOUT_MS = 55_000;
+const CRITICAL_FINANCIAL_FIELDS = ["quantity", "unitRate", "amount", "subtotal", "gstAmount"] as const;
+type CriticalFinancialField = typeof CRITICAL_FINANCIAL_FIELDS[number];
 
 type SafeFailure = {
   readonly event: "invoice_extraction_proxy_failure";
@@ -322,6 +324,96 @@ export function createInvoiceExtractionProxyHandler(
 
       const result = isRecord(envelope) && isRecord(envelope["result"]) ? envelope["result"] : {};
       const usage = isRecord(result["usage"]) ? result["usage"] : {};
+      const finalExtracted: Record<string, unknown> = { ...extracted };
+      const missingFinancialFields = missingCriticalFinancialFields(finalExtracted);
+      const hasVisualEvidence = input.images.length > 0;
+      const hasPrintedFinancialLabels = /\\b(?:qty|quantity|unit\\s*(?:rate|price)|rate\\s*(?:per|\\/)\\s*unit|price\\s*(?:per|\\/)\\s*unit)\\b/i.test(input.text);
+      let recoveryAttempted = false;
+      let recoveryDurationMs = 0;
+      let recoveredFinancialFields: string[] = [];
+      let fallbackRecoveryAttempted = false;
+      let fallbackRecoveryUsed = false;
+
+      // A truncated response can leave financially critical values null even when
+      // other fields are valid. Re-query only the missing numeric fields first,
+      // so we avoid discarding good answers or immediately paying for the slow model.
+      if (missingFinancialFields.length > 0 &&
+          (result["truncated"] === true || hasVisualEvidence || hasPrintedFinancialLabels)) {
+        recoveryAttempted = true;
+        const recoveryStartedAt = performance.now();
+        const recoveryFields = Object.fromEntries(
+          missingFinancialFields.map((field) => [field, CLAIRIC_FIELDS[field]]),
+        );
+        const recoveryState = state + "\\n\\nFocused recovery: re-read only these printed financial values from the invoice line-item table: " +
+          missingFinancialFields.join(", ") +
+          ". Use the same row and column labels, prioritize the supplied page images for table layout, never calculate or infer a value, and return null if the printed value is not legible.";
+
+        const recoveryController = new AbortController();
+        const recoveryTimeout = setTimeout(() => recoveryController.abort(), REQUEST_TIMEOUT_MS);
+        try {
+          const recoveryResponse = await fetcher(endpoint, {
+            method: "POST",
+            redirect: "error",
+            cache: "no-store",
+            headers: {
+              authorization: "Bearer " + apiKey,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              model: "clairic",
+              state: recoveryState,
+              images: input.images,
+              fields: recoveryFields,
+            }),
+            signal: recoveryController.signal,
+          });
+          if (recoveryResponse.ok) {
+            const recoveryEnvelope = await readBoundedJson(recoveryResponse, MAX_RESPONSE_BYTES);
+            if (isRecord(recoveryEnvelope) &&
+                isRecord(recoveryEnvelope["result"]) &&
+                isRecord(recoveryEnvelope["result"]["answers"])) {
+              const answers = recoveryEnvelope["result"]["answers"] as Record<string, unknown>;
+              for (const field of missingFinancialFields) {
+                const value = readClairicNumber(answers[field]);
+                if (value !== null) {
+                  finalExtracted[field] = value;
+                  recoveredFinancialFields.push(field);
+                }
+              }
+            }
+          }
+        } catch {
+          // Keep the validated primary answer set and proceed to the guarded fallback.
+        } finally {
+          clearTimeout(recoveryTimeout);
+          recoveryDurationMs = Math.max(0, Math.round((performance.now() - recoveryStartedAt) * 10) / 10);
+        }
+
+        const stillMissing = missingCriticalFinancialFields(finalExtracted);
+        if (stillMissing.length > 0 && (hasVisualEvidence || hasPrintedFinancialLabels || result["truncated"] === true)) {
+          fallbackRecoveryAttempted = true;
+          httpStatus = undefined;
+          const fallbackResponse = await fallbackToLlama("clairic_truncated_financial_fields");
+          if (fallbackResponse.ok) {
+            try {
+              const fallbackExtracted = await readBoundedJson(fallbackResponse, MAX_RESPONSE_BYTES);
+              if (isRecord(fallbackExtracted)) {
+                for (const field of stillMissing) {
+                  const value = fallbackExtracted[field];
+                  if (finalExtracted[field] === null && isUsableFallbackFinancialValue(value)) {
+                    finalExtracted[field] = value;
+                    recoveredFinancialFields.push(field);
+                    fallbackRecoveryUsed = true;
+                  }
+                }
+              }
+            } catch {
+              // Keep null for any value that could not be safely recovered.
+            }
+          }
+        }
+      }
+
       try {
         console.info("[invoice-proxy] " + JSON.stringify({
           event: "invoice_extraction_completed",
@@ -330,13 +422,18 @@ export function createInvoiceExtractionProxyHandler(
           durationMs: Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10),
           passes: typeof usage["passes"] === "number" ? usage["passes"] : null,
           truncated: result["truncated"] === true,
-          nullFieldCount: Object.values(extracted).filter((field) => field === null).length,
+          nullFieldCount: Object.values(finalExtracted).filter((field) => field === null).length,
+          missingCriticalFinancialFields: missingCriticalFinancialFields(finalExtracted),
+          recoveryAttempted,
+          recoveryDurationMs,
+          recoveredFinancialFields,
+          fallbackRecoveryAttempted,
           textChars: input.text.length,
           imageCount: input.images.length,
-          fallbackUsed: false,
+          fallbackUsed: fallbackRecoveryUsed,
         }));
       } catch { /* safe metrics must never interrupt extraction */ }
-      return json(extracted, 200);
+      return json(finalExtracted, 200);
     } finally {
       clearTimeout(timeout);
     }
@@ -399,6 +496,15 @@ function readClairicStatus(value: unknown): "pending" | "approved" | "paid" | nu
   if (!usableClairicAnswer(value)) return null;
   const result = value["value"];
   return result === "pending" || result === "approved" || result === "paid" ? result : null;
+}
+
+function missingCriticalFinancialFields(value: Readonly<Record<string, unknown>>): CriticalFinancialField[] {
+  return CRITICAL_FINANCIAL_FIELDS.filter((field) => value[field] === null || value[field] === undefined);
+}
+
+function isUsableFallbackFinancialValue(value: unknown): boolean {
+  return (typeof value === "number" && Number.isFinite(value)) ||
+    (typeof value === "string" && value.trim().length > 0);
 }
 
 async function readBoundedText(

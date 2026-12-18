@@ -330,7 +330,7 @@ export function createInvoiceExtractionProxyHandler(
       const hasPrintedFinancialLabels = /\b(?:qty|quantity|unit\s*(?:rate|price)|rate\s*(?:per|\/)\s*unit|price\s*(?:per|\/)\s*unit)\b/i.test(input.text);
       let recoveryAttempted = false;
       let recoveryDurationMs = 0;
-      let recoveredFinancialFields: string[] = [];
+      const recoveredFinancialFields: string[] = [];
       let fallbackRecoveryAttempted = false;
       let fallbackRecoveryUsed = false;
 

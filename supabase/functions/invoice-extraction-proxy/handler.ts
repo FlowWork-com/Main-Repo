@@ -338,7 +338,7 @@ export function createInvoiceExtractionProxyHandler(
       // other fields are valid. Re-query only the missing numeric fields first,
       // so we avoid discarding good answers or immediately paying for the slow model.
       if (missingFinancialFields.length > 0 &&
-          (result["truncated"] === true || hasVisualEvidence || hasPrintedFinancialLabels)) {
+          (result["truncated"] === true || hasPrintedFinancialLabels)) {
         recoveryAttempted = true;
         const recoveryStartedAt = performance.now();
         const recoveryFields = Object.fromEntries(

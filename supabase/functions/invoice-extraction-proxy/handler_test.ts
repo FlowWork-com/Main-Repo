@@ -193,15 +193,26 @@ Deno.test("does not use uncertain values or calculated typed values from Clairic
   assertEquals(result.date, null);
 });
 
-Deno.test("keeps complete Clairic fields from a truncated response without invoking the slow fallback", async () => {
-  let calls = 0;
-  const fetcher: typeof fetch = async (_inputValue, init) => {
-    calls += 1;
+Deno.test("recovers an incomplete quantity with a focused Clairic request and preserves complete fields", async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const url = String(inputValue);
     const body = JSON.parse(String(init?.body));
-    const envelope = clairicEnvelope(String(body.state));
-    envelope.result.truncated = true;
-    (envelope.result.answers.quantity as unknown as Record<string, unknown>)["complete"] = false;
-    return Response.json(envelope);
+    calls.push({ url, body });
+    if (calls.length === 1) {
+      const envelope = clairicEnvelope(String(body.state));
+      envelope.result.truncated = true;
+      (envelope.result.answers.quantity as unknown as Record<string, unknown>)["complete"] = false;
+      return Response.json(envelope);
+    }
+    return Response.json({
+      result: {
+        model: "clairic-27b",
+        truncated: false,
+        answers: { quantity: scalarAnswer("number", 3) },
+        usage: { passes: 1 },
+      },
+    });
   };
   const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
   const response = await handler(new Request("https://proxy.test/", {
@@ -215,6 +226,46 @@ Deno.test("keeps complete Clairic fields from a truncated response without invok
   assertEquals(result.invoiceNumber, "123");
   assertEquals(result.vendor, "Synthetic Supply");
   assertEquals(result.amount, 1200);
-  assertEquals(result.quantity, null);
-  assertEquals(calls, 1);
+  assertEquals(result.quantity, 3);
+  assertEquals(result.unitRate, 400);
+  assertEquals(calls.length, 2);
+  const recoveryFields = calls[1]?.body.fields as Record<string, unknown>;
+  assertEquals(Object.keys(recoveryFields), ["quantity"]);
+  assertEquals(calls[1]?.body.images, input.images);
+});
+
+Deno.test("uses the slower fallback only when focused financial recovery remains incomplete", async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const url = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url, body });
+    if (url.includes("/ai/run/")) {
+      const envelope = clairicEnvelope(String(body.state));
+      envelope.result.truncated = true;
+      (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["complete"] = false;
+      return Response.json(envelope);
+    }
+    return Response.json({
+      choices: [{
+        message: {
+          content: JSON.stringify({ unitRate: 400, amount: 9999 }),
+        },
+      }],
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(result.quantity, 3);
+  assertEquals(result.unitRate, 400);
+  assertEquals(result.amount, 1200);
+  assertEquals(calls.length, 3);
+  assertStringIncludes(calls[2]?.url ?? "", "/ai/v1/chat/completions");
 });

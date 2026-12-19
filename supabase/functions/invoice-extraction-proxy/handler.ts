@@ -272,7 +272,7 @@ export function createInvoiceExtractionProxyHandler(
             reason,
             requestedFields,
             returnedFields: requestedFields
-              ? requestedFields.filter((field) => isUsableFallbackFinancialValue(extracted[field]))
+              ? requestedFields.filter((field) => parseFallbackFinancialNumber(field, extracted[field]) !== null)
               : null,
             clairicDurationMs: Math.max(0, Math.round((fallbackStartedAt - startedAt) * 10) / 10),
             fallbackDurationMs: Math.max(0, Math.round((performance.now() - fallbackStartedAt) * 10) / 10),
@@ -423,8 +423,8 @@ export function createInvoiceExtractionProxyHandler(
               const fallbackExtracted = await readBoundedJson(fallbackResponse, MAX_RESPONSE_BYTES);
               if (isRecord(fallbackExtracted)) {
                 for (const field of stillMissing) {
-                  const value = fallbackExtracted[field];
-                  if (finalExtracted[field] === null && isUsableFallbackFinancialValue(value)) {
+                  const value = parseFallbackFinancialNumber(field, fallbackExtracted[field]);
+                  if (finalExtracted[field] === null && value !== null) {
                     finalExtracted[field] = value;
                     recoveredFinancialFields.push(field);
                     fallbackRecoveredFinancialFields.push(field);
@@ -529,9 +529,42 @@ function missingCriticalFinancialFields(value: Readonly<Record<string, unknown>>
   return CRITICAL_FINANCIAL_FIELDS.filter((field) => value[field] === null || value[field] === undefined);
 }
 
-function isUsableFallbackFinancialValue(value: unknown): boolean {
-  return (typeof value === "number" && Number.isFinite(value)) ||
-    (typeof value === "string" && value.trim().length > 0);
+function parseFallbackFinancialNumber(
+  field: CriticalFinancialField,
+  value: unknown,
+): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+
+  let text = value.trim();
+  if (!text) return null;
+
+  // Quantity may include a printed unit suffix. Accept only common unit labels;
+  // reject prose such as "about five" rather than treating any string as a value.
+  if (field === "quantity") {
+    const match = text.match(/^([+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d{1,2}(?:,\\d{2})*,\\d{3}|\\d+)(?:\\.\\d+)?)(?:\\s*(?:units?|nos?\\.?|pcs?\\.?|pieces?|each))?$/i);
+    if (!match) return null;
+    const parsed = Number(match[1].replace(/,/g, ""));
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  // Monetary recovery accepts explicit currency decorations, not arbitrary prose.
+  text = text
+    .replace(/^(?:(?:INR|USD|EUR|GBP|CAD|AUD|JPY|RS\\.?)\\s*|[₹$€£]\\s*)/i, "")
+    .replace(/\\s*(?:INR|USD|EUR|GBP|CAD|AUD|JPY)\\s*$/i, "")
+    .trim();
+
+  const parenthesizedNegative = /^\\(.*\\)$/.test(text);
+  if (parenthesizedNegative) text = text.slice(1, -1).trim();
+  const numericPattern = /^[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d{1,2}(?:,\\d{2})*,\\d{3}|\\d+)(?:\\.\\d+)?$/;
+  if (!numericPattern.test(text)) return null;
+
+  // Keep ambiguous three-decimal monetary strings null, matching the app's
+  // locale-aware amount normalization rather than guessing decimal vs grouping.
+  if (/^\\d+\\.\\d{3}$/.test(text.replace(/,/g, ""))) return null;
+
+  const parsed = Number(text.replace(/,/g, "")) * (parenthesizedNegative ? -1 : 1);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 async function readBoundedText(

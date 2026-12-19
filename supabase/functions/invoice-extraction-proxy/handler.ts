@@ -10,6 +10,7 @@ const PROVIDER = "cloudflare-workers-ai";
 const BASE_URL = "https://api.cloudflare.com/client/v4";
 const LEGACY_MODEL_ID = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const CLAIRIC_MODEL_ID = "@cf/cloudflare/clairic";
+const CLAIRIC_FLASH_MODEL_ID = "@cf/cloudflare/clairic-flash";
 const CLAIRIC_FALLBACK_STATUSES = new Set([400, 404, 410, 500, 502, 503]);
 const CLAIRIC_FIELDS = {
   invoiceNumber: {
@@ -130,9 +131,16 @@ export function createInvoiceExtractionProxyHandler(
     const baseUrl = env.FLOWWORK_INVOICE_BASE_URL?.trim().replace(/\/+$/, "");
     if (!proxyToken || proxyToken.length < 32 || !apiKey || apiKey.length > 4096 ||
         !accountId || !/^[a-f0-9]{32}$/i.test(accountId) ||
-        (modelId !== LEGACY_MODEL_ID && modelId !== CLAIRIC_MODEL_ID) || baseUrl !== BASE_URL) {
+        (modelId !== LEGACY_MODEL_ID && modelId !== CLAIRIC_MODEL_ID && modelId !== CLAIRIC_FLASH_MODEL_ID) || baseUrl !== BASE_URL) {
       return fail(503, "PROXY_CONFIGURATION_INVALID");
     }
+
+    const primaryClairicModelId = modelId === CLAIRIC_FLASH_MODEL_ID
+      ? CLAIRIC_FLASH_MODEL_ID
+      : CLAIRIC_MODEL_ID;
+    const primaryClairicModelName = primaryClairicModelId === CLAIRIC_FLASH_MODEL_ID
+      ? "clairic-flash"
+      : "clairic";
 
     stage = "authentication";
     const suppliedToken = request.headers.get("x-flowwork-invoice-proxy-token") ?? "";
@@ -173,7 +181,7 @@ export function createInvoiceExtractionProxyHandler(
       input.text || "[No selectable text. Read the supplied page images.]",
       "--- END INVOICE SOURCE ---",
     ].join("\n");
-    const endpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + CLAIRIC_MODEL_ID;
+    const endpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + primaryClairicModelId;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     const fallbackToLlama = async (
@@ -267,7 +275,7 @@ export function createInvoiceExtractionProxyHandler(
           console.warn("[invoice-proxy] " + JSON.stringify({
             event: "invoice_extraction_fallback_completed",
             provider: PROVIDER,
-            primaryModel: CLAIRIC_MODEL_ID,
+            primaryModel: primaryClairicModelId,
             fallbackModel: LEGACY_MODEL_ID,
             reason,
             requestedFields,
@@ -298,7 +306,7 @@ export function createInvoiceExtractionProxyHandler(
             "content-type": "application/json",
           },
           body: JSON.stringify({
-            model: "clairic",
+            model: primaryClairicModelName,
             state,
             images: input.images,
             fields: CLAIRIC_FIELDS,
@@ -391,7 +399,7 @@ export function createInvoiceExtractionProxyHandler(
               "content-type": "application/json",
             },
             body: JSON.stringify({
-              model: "clairic",
+              model: primaryClairicModelName,
               state: recoveryState,
               images: input.images,
               fields: recoveryFields,
@@ -458,7 +466,7 @@ export function createInvoiceExtractionProxyHandler(
         console.info("[invoice-proxy] " + JSON.stringify({
           event: "invoice_extraction_completed",
           provider: PROVIDER,
-          model: CLAIRIC_MODEL_ID,
+          model: primaryClairicModelId,
           durationMs: Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10),
           passes: typeof usage["passes"] === "number" ? usage["passes"] : null,
           truncated: result["truncated"] === true,

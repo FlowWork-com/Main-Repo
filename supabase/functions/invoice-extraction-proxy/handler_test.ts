@@ -367,6 +367,40 @@ Deno.test("promotes uncertain Flash financial fields to full Clairic before Llam
   assertEquals(Object.keys(calls[1]?.body.fields as Record<string, unknown>), ["unitRate"]);
 });
 
+Deno.test("promotes borderline Flash p_null scores for critical financial values", async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const url = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url, body });
+    if (calls.length === 1) {
+      const envelope = clairicEnvelope(String(body.state));
+      (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["p_null"] = 0.35;
+      return Response.json(envelope);
+    }
+    return Response.json({
+      result: {
+        model: "clairic-27b",
+        truncated: false,
+        answers: { unitRate: scalarAnswer("number", 400) },
+        usage: { passes: 1 },
+      },
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(simpleInput),
+  }));
+
+  assertEquals(response.status, 200);
+  assertEquals((await response.json()).unitRate, 400);
+  assertEquals(calls.length, 2);
+  assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic-flash");
+  assertStringIncludes(calls[1]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
+});
+
 Deno.test("uses targeted Llama fallback directly when the primary response is truncated", async () => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {

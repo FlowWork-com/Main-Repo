@@ -97,6 +97,57 @@ type SafeFailure = {
   readonly durationMs: number;
 };
 
+
+type InvoiceModelSelection = {
+  readonly modelId: string;
+  readonly modelName: "clairic" | "clairic-flash";
+  readonly route: "fast" | "full";
+  readonly reason: string;
+};
+
+/**
+ * Route clean, single-document invoices to Flash. Route weak-evidence scans,
+ * multi-page inputs, long documents and commercial/tax edge cases to full Clairic.
+ * This is deterministic and uses only source text/image count, never model output.
+ */
+function selectInvoiceModel(
+  input: Pick<ExtractInput, "text" | "images">,
+  configuredModel: string,
+): InvoiceModelSelection {
+  const text = input.text.trim();
+  const normalized = text.toLowerCase();
+  const complexitySignals: string[] = [];
+
+  if (input.images.length > 1) complexitySignals.push("multiple_visual_pages");
+  if (text.length > 5_000) complexitySignals.push("long_document_text");
+  if (input.images.length > 0 && text.length < 250) complexitySignals.push("weak_selectable_text");
+  if (/\\b(?:credit note|debit note|pro\\s*forma|reverse charge|withholding|tds|tcs|retention|foreign currency|exchange rate|multi[- ]currency|multiple currencies|partial payment|installments?|customs duty|tax exempt|tax exemption|mixed tax)\\b/i.test(normalized)) {
+    complexitySignals.push("commercial_or_tax_edge_case");
+  }
+  const currencyMarkers = normalized.match(/\\b(?:inr|usd|eur|gbp|cad|aud|jpy)\\b|[₹$€£]/g) ?? [];
+  if (new Set(currencyMarkers).size > 1) complexitySignals.push("multiple_currency_markers");
+
+  // Retain a safe compatibility route if an older deployment explicitly pins
+  // the legacy model profile. Otherwise choose automatically by document need.
+  if (configuredModel === LEGACY_MODEL_ID) {
+    return { modelId: CLAIRIC_MODEL_ID, modelName: "clairic", route: "full", reason: "legacy_profile_compatibility" };
+  }
+  if (complexitySignals.length > 0) {
+    return {
+      modelId: CLAIRIC_MODEL_ID,
+      modelName: "clairic",
+      route: "full",
+      reason: complexitySignals.join(","),
+    };
+  }
+  return {
+    modelId: CLAIRIC_FLASH_MODEL_ID,
+    modelName: "clairic-flash",
+    route: "fast",
+    reason: "clear_single_document",
+  };
+}
+
 export function createInvoiceExtractionProxyHandler(
   env: InvoiceProxyEnvironment,
   fetcher: typeof fetch = fetch,
@@ -136,12 +187,9 @@ export function createInvoiceExtractionProxyHandler(
       return fail(503, "PROXY_CONFIGURATION_INVALID");
     }
 
-    const primaryClairicModelId = modelId === CLAIRIC_FLASH_MODEL_ID
-      ? CLAIRIC_FLASH_MODEL_ID
-      : CLAIRIC_MODEL_ID;
-    const primaryClairicModelName = primaryClairicModelId === CLAIRIC_FLASH_MODEL_ID
-      ? "clairic-flash"
-      : "clairic";
+    const modelSelection = selectInvoiceModel(input, modelId);
+    const primaryClairicModelId = modelSelection.modelId;
+    const primaryClairicModelName = modelSelection.modelName;
 
     stage = "authentication";
     const suppliedToken = request.headers.get("x-flowwork-invoice-proxy-token") ?? "";
@@ -364,34 +412,39 @@ export function createInvoiceExtractionProxyHandler(
       const fallbackRecoveredFinancialFields: CriticalFinancialField[] = [];
 
       const isTruncated = result["truncated"] === true;
-      const shouldAttemptClairicRecovery =
-        !isTruncated && missingFinancialFields.length > 0 && hasPrintedFinancialLabels;
+      const isFlashPrimary = primaryClairicModelId === CLAIRIC_FLASH_MODEL_ID;
+      // Flash handles straightforward invoices first. If it leaves any critical
+      // financial value uncertain, promote only those fields to full Clairic.
+      // Full Clairic keeps the existing direct Llama path for truncated responses:
+      // repeating the same model after truncation is an avoidable extra request.
+      const shouldAttemptClairicRecovery = missingFinancialFields.length > 0 && (
+        isFlashPrimary
+          ? hasVisualEvidence || hasPrintedFinancialLabels || input.text.trim().length > 0
+          : !isTruncated && hasPrintedFinancialLabels
+      );
+      const recoveryModelId = isFlashPrimary ? CLAIRIC_MODEL_ID : primaryClairicModelId;
+      const recoveryModelName = recoveryModelId === CLAIRIC_FLASH_MODEL_ID ? "clairic-flash" : "clairic";
       const recoveryStrategy =
-        isTruncated && missingFinancialFields.length > 0
+        isTruncated && missingFinancialFields.length > 0 && !isFlashPrimary
           ? "direct_targeted_fallback"
           : shouldAttemptClairicRecovery
-            ? "clairic_then_fallback"
+            ? isFlashPrimary ? "flash_then_clairic_targeted" : "clairic_targeted_recovery"
             : "none";
 
-      // A truncated primary response has already exhausted Clairic's extraction
-      // pass budget. A second Clairic call usually repeats the truncation, so go
-      // directly to the existing guarded Llama recovery for only the missing fields.
-      // Keep focused Clairic recovery for non-truncated answers when the text layer
-      // positively identifies a printed financial label that was missed.
       if (shouldAttemptClairicRecovery) {
         recoveryAttempted = true;
         const recoveryStartedAt = performance.now();
         const recoveryFields = Object.fromEntries(
           missingFinancialFields.map((field) => [field, CLAIRIC_FIELDS[field]]),
         );
-        const recoveryState = state + "\n\nFocused recovery: re-read only these printed financial values from the invoice line-item table: " +
-          missingFinancialFields.join(", ") +
-          ". Use the same row and column labels, prioritize the supplied page images for table layout, never calculate or infer a value, and return null if the printed value is not legible.";
+        const recoveryState = state + "\n\nFocused recovery: re-read only these explicitly printed financial values from the invoice. Use the same row and column labels, prioritize supplied page images for table layout, never calculate or infer a value, and return null if the printed value is not legible. Recover only: " +
+          missingFinancialFields.join(", ") + ".";
 
         const recoveryController = new AbortController();
         const recoveryTimeout = setTimeout(() => recoveryController.abort(), REQUEST_TIMEOUT_MS);
         try {
-          const recoveryResponse = await fetcher(endpoint, {
+          const recoveryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + recoveryModelId;
+          const recoveryResponse = await fetcher(recoveryEndpoint, {
             method: "POST",
             redirect: "error",
             cache: "no-store",
@@ -400,7 +453,7 @@ export function createInvoiceExtractionProxyHandler(
               "content-type": "application/json",
             },
             body: JSON.stringify({
-              model: primaryClairicModelName,
+              model: recoveryModelName,
               state: recoveryState,
               images: input.images,
               fields: recoveryFields,
@@ -423,7 +476,7 @@ export function createInvoiceExtractionProxyHandler(
             }
           }
         } catch {
-          // Keep the validated primary answer set and proceed to the guarded fallback.
+          // Keep the validated primary answer set and proceed to the guarded Llama fallback.
         } finally {
           clearTimeout(recoveryTimeout);
           recoveryDurationMs = Math.max(0, Math.round((performance.now() - recoveryStartedAt) * 10) / 10);
@@ -468,6 +521,9 @@ export function createInvoiceExtractionProxyHandler(
           event: "invoice_extraction_completed",
           provider: PROVIDER,
           model: primaryClairicModelId,
+          modelRoute: modelSelection.route,
+          modelSelectionReason: modelSelection.reason,
+          recoveryModel: recoveryAttempted ? recoveryModelId : null,
           durationMs: Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10),
           passes: typeof usage["passes"] === "number" ? usage["passes"] : null,
           truncated: result["truncated"] === true,

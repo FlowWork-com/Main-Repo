@@ -200,10 +200,6 @@ export function createInvoiceExtractionProxyHandler(
       return fail(503, "PROXY_CONFIGURATION_INVALID");
     }
 
-    const modelSelection = selectInvoiceModel(input, modelId);
-    const primaryClairicModelId = modelSelection.modelId;
-    const primaryClairicModelName = modelSelection.modelName;
-
     stage = "authentication";
     const suppliedToken = request.headers.get("x-flowwork-invoice-proxy-token") ?? "";
     if (!constantTimeEqual(suppliedToken, proxyToken)) return fail(401, "UNAUTHORIZED");
@@ -233,6 +229,10 @@ export function createInvoiceExtractionProxyHandler(
     } catch {
       return fail(400, "INVALID_REQUEST");
     }
+
+    const modelSelection = selectInvoiceModel(input, modelId ?? "");
+    const primaryClairicModelId = modelSelection.modelId;
+    const primaryClairicModelName = modelSelection.modelName;
 
     stage = "provider_request";
     const state = [

@@ -6,13 +6,18 @@ const environment = {
   FLOWWORK_INVOICE_PROXY_TOKEN: token,
   FLOWWORK_INVOICE_API_KEY: "cloudflare-test-token",
   FLOWWORK_INVOICE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
-  FLOWWORK_INVOICE_MODEL: "@cf/meta/llama-4-scout-17b-16e-instruct",
+  FLOWWORK_INVOICE_MODEL: "@cf/cloudflare/clairic",
   FLOWWORK_INVOICE_BASE_URL: "https://api.cloudflare.com/client/v4",
 };
 const input = {
   text: "Invoice # 123\nVendor: Synthetic Supply\nDescription: Office stationery\nDate: 2026-11-01\nCurrency: INR\nTotal ₹1,200",
   images: ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2Q=="],
   instructions: "Extract invoice fields exactly. Do not guess missing values.",
+};
+const simpleInput = {
+  ...input,
+  text: input.text + "\\nNotes: Standard office supply purchase. No special payment, tax, or currency arrangements. " +
+    "Routine purchase reference. ".repeat(18),
 };
 
 function textAnswer(value: string, state: string) {
@@ -277,35 +282,76 @@ Deno.test("normalizes numeric fallback strings and rejects prose as an invoice q
   assertEquals(calls[1]?.body.max_tokens, 512);
 });
 
-Deno.test("selects Clairic Flash only when explicitly configured and retains targeted numeric fallback", async () => {
-  const flashEnvironment = {
-    ...environment,
-    FLOWWORK_INVOICE_MODEL: "@cf/cloudflare/clairic-flash",
+Deno.test("routes clear single-document invoices to Clairic Flash automatically", async () => {
+  let capturedUrl = "";
+  let capturedBody: Record<string, unknown> = {};
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    capturedUrl = String(inputValue);
+    capturedBody = JSON.parse(String(init?.body));
+    return Response.json(clairicEnvelope(String(capturedBody.state)));
   };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(simpleInput),
+  }));
+
+  assertEquals(response.status, 200);
+  assertStringIncludes(capturedUrl, "/ai/run/@cf/cloudflare/clairic-flash");
+  assertEquals(capturedBody.model, "clairic-flash");
+});
+
+Deno.test("routes commercial and tax edge cases to full Clairic", async () => {
+  const complexInput = {
+    ...simpleInput,
+    text: simpleInput.text + "\\nReverse charge applies; withholding TDS is recorded separately.",
+  };
+  let capturedUrl = "";
+  let capturedBody: Record<string, unknown> = {};
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    capturedUrl = String(inputValue);
+    capturedBody = JSON.parse(String(init?.body));
+    return Response.json(clairicEnvelope(String(capturedBody.state)));
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(complexInput),
+  }));
+
+  assertEquals(response.status, 200);
+  assertStringIncludes(capturedUrl, "/ai/run/@cf/cloudflare/clairic");
+  assertEquals(capturedBody.model, "clairic");
+});
+
+Deno.test("promotes uncertain Flash financial fields to full Clairic before Llama", async () => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
     const url = String(inputValue);
     const body = JSON.parse(String(init?.body));
     calls.push({ url, body });
-    if (url.includes("/ai/run/")) {
+    if (calls.length === 1) {
       const envelope = clairicEnvelope(String(body.state));
       envelope.result.truncated = true;
       (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["complete"] = false;
       return Response.json(envelope);
     }
     return Response.json({
-      choices: [{
-        message: {
-          content: JSON.stringify({ unitRate: "₹400.00" }),
-        },
-      }],
+      result: {
+        model: "clairic-27b",
+        truncated: false,
+        answers: { unitRate: scalarAnswer("number", 400) },
+        usage: { passes: 1 },
+      },
     });
   };
-  const handler = createInvoiceExtractionProxyHandler(flashEnvironment, fetcher);
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
   const response = await handler(new Request("https://proxy.test/", {
     method: "POST",
     headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
-    body: JSON.stringify(input),
+    body: JSON.stringify(simpleInput),
   }));
 
   assertEquals(response.status, 200);
@@ -316,9 +362,43 @@ Deno.test("selects Clairic Flash only when explicitly configured and retains tar
   assertEquals(calls.length, 2);
   assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic-flash");
   assertEquals(calls[0]?.body.model, "clairic-flash");
-  assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
-  assertEquals(calls[1]?.body.model, "@cf/meta/llama-4-scout-17b-16e-instruct");
-  assertEquals(calls[1]?.body.max_tokens, 512);
+  assertStringIncludes(calls[1]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
+  assertEquals(calls[1]?.body.model, "clairic");
+  assertEquals(Object.keys(calls[1]?.body.fields as Record<string, unknown>), ["unitRate"]);
+});
+
+Deno.test("promotes borderline Flash p_null scores for critical financial values", async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const url = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url, body });
+    if (calls.length === 1) {
+      const envelope = clairicEnvelope(String(body.state));
+      (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["p_null"] = 0.35;
+      return Response.json(envelope);
+    }
+    return Response.json({
+      result: {
+        model: "clairic-27b",
+        truncated: false,
+        answers: { unitRate: scalarAnswer("number", 400) },
+        usage: { passes: 1 },
+      },
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(simpleInput),
+  }));
+
+  assertEquals(response.status, 200);
+  assertEquals((await response.json()).unitRate, 400);
+  assertEquals(calls.length, 2);
+  assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic-flash");
+  assertStringIncludes(calls[1]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
 });
 
 Deno.test("uses targeted Llama fallback directly when the primary response is truncated", async () => {

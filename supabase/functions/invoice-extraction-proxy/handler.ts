@@ -403,7 +403,11 @@ export function createInvoiceExtractionProxyHandler(
         httpStatus = undefined;
         return await fallbackToLlama("clairic_invalid_response");
       }
-      const extracted = parseClairicResponse(envelope);
+      const extracted = parseClairicResponse(
+        envelope,
+        primaryClairicModelId === CLAIRIC_FLASH_MODEL_ID ? 0.2 : 0.5,
+        primaryClairicModelId === CLAIRIC_FLASH_MODEL_ID,
+      );
       if (!extracted) {
         clearTimeout(timeout);
         httpStatus = undefined;
@@ -562,35 +566,44 @@ export function createInvoiceExtractionProxyHandler(
 }
 
 
-function parseClairicResponse(value: unknown): Record<string, unknown> | null {
+function parseClairicResponse(
+  value: unknown,
+  maxFinancialNullProbability = 0.5,
+  requireFinancialNullProbability = false,
+): Record<string, unknown> | null {
   if (!isRecord(value) || !isRecord(value["result"])) return null;
   const result = value["result"];
   // The top-level flag is an aggregate: one incomplete answer marks the whole response as truncated.
-// Keep independently valid fields; the field readers below null out invalid/incomplete answers.
-if (!isRecord(result["answers"])) return null;
+  // Keep independently valid fields; field readers null out invalid/incomplete answers.
+  if (!isRecord(result["answers"])) return null;
   const answers = result["answers"];
   return {
     invoiceNumber: readClairicText(answers["invoiceNumber"]),
     date: readClairicDate(answers["date"]),
     vendor: readClairicText(answers["vendor"]),
     description: readClairicText(answers["description"]),
-    quantity: readClairicNumber(answers["quantity"]),
-    unitRate: readClairicNumber(answers["unitRate"]),
+    quantity: readClairicNumber(answers["quantity"], maxFinancialNullProbability, requireFinancialNullProbability),
+    unitRate: readClairicNumber(answers["unitRate"], maxFinancialNullProbability, requireFinancialNullProbability),
     billedTo: readClairicText(answers["billedTo"]),
     dueDate: readClairicDate(answers["dueDate"]),
-    amount: readClairicNumber(answers["amount"]),
+    amount: readClairicNumber(answers["amount"], maxFinancialNullProbability, requireFinancialNullProbability),
     currency: readClairicText(answers["currency"]),
-    subtotal: readClairicNumber(answers["subtotal"]),
-    gstAmount: readClairicNumber(answers["gstAmount"]),
+    subtotal: readClairicNumber(answers["subtotal"], maxFinancialNullProbability, requireFinancialNullProbability),
+    gstAmount: readClairicNumber(answers["gstAmount"], maxFinancialNullProbability, requireFinancialNullProbability),
     status: readClairicStatus(answers["status"]),
   };
 }
 
-function usableClairicAnswer(value: unknown): value is Record<string, unknown> {
+function usableClairicAnswer(
+  value: unknown,
+  maxNullProbability = 0.5,
+  requireNullProbability = false,
+): value is Record<string, unknown> {
   if (!isRecord(value)) return false;
   if (value["valid"] === false || value["complete"] === false) return false;
   const pNull = value["p_null"];
-  return typeof pNull !== "number" || (Number.isFinite(pNull) && pNull < 0.5);
+  if (requireNullProbability && typeof pNull !== "number") return false;
+  return typeof pNull !== "number" || (Number.isFinite(pNull) && pNull < maxNullProbability);
 }
 
 function readClairicText(value: unknown): string | null {
@@ -599,8 +612,12 @@ function readClairicText(value: unknown): string | null {
   return typeof result === "string" && result.trim().length > 0 ? result.trim() : null;
 }
 
-function readClairicNumber(value: unknown): number | null {
-  if (!usableClairicAnswer(value)) return null;
+function readClairicNumber(
+  value: unknown,
+  maxNullProbability = 0.5,
+  requireNullProbability = false,
+): number | null {
+  if (!usableClairicAnswer(value, maxNullProbability, requireNullProbability)) return null;
   const result = value["value"];
   return typeof result === "number" && Number.isFinite(result) ? result : null;
 }

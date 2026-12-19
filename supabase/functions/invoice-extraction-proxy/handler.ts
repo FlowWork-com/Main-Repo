@@ -131,7 +131,8 @@ export function createInvoiceExtractionProxyHandler(
     const baseUrl = env.FLOWWORK_INVOICE_BASE_URL?.trim().replace(/\/+$/, "");
     if (!proxyToken || proxyToken.length < 32 || !apiKey || apiKey.length > 4096 ||
         !accountId || !/^[a-f0-9]{32}$/i.test(accountId) ||
-        (modelId !== LEGACY_MODEL_ID && modelId !== CLAIRIC_MODEL_ID && modelId !== CLAIRIC_FLASH_MODEL_ID) || baseUrl !== BASE_URL) {
+        ![LEGACY_MODEL_ID, CLAIRIC_MODEL_ID, CLAIRIC_FLASH_MODEL_ID].includes(modelId ?? "") ||
+        baseUrl !== BASE_URL) {
       return fail(503, "PROXY_CONFIGURATION_INVALID");
     }
 

@@ -268,4 +268,13 @@ Deno.test("uses the slower fallback only when focused financial recovery remains
   assertEquals(result.amount, 1200);
   assertEquals(calls.length, 3);
   assertStringIncludes(calls[2]?.url ?? "", "/ai/v1/chat/completions");
+  assertEquals(calls[2]?.body.max_tokens, 512);
+  const fallbackMessages = calls[2]?.body.messages as Array<{
+    role: string;
+    content: Array<{ type?: string; text?: string }>;
+  }>;
+  const fallbackPrompt = fallbackMessages?.[1]?.content?.[0]?.text ?? "";
+  assertStringIncludes(fallbackPrompt, "unitRate");
+  assertEquals(fallbackPrompt.includes("quantity:"), false);
+  assertEquals(fallbackPrompt.includes("amount:"), false);
 });

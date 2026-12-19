@@ -121,6 +121,12 @@ function selectInvoiceModel(
   if (input.images.length > 1) complexitySignals.push("multiple_visual_pages");
   if (text.length > 5_000) complexitySignals.push("long_document_text");
   if (input.images.length > 0 && text.length < 250) complexitySignals.push("weak_selectable_text");
+  const tabularRows = text.split(/\\r?\\n/).filter((line) => {
+    const cells = line.split(/\\t+|\\s{2,}/).map((cell) => cell.trim()).filter(Boolean);
+    const numericCells = cells.filter((cell) => /^(?:[₹$€£]\\s*)?[+-]?\\d[\\d,]*(?:\\.\\d{1,2})?$/.test(cell)).length;
+    return cells.length >= 3 && numericCells >= 2;
+  });
+  if (tabularRows.length >= 4) complexitySignals.push("multiple_line_items");
   if (/\b(?:credit note|debit note|pro\s*forma|reverse charge|withholding|tds|tcs|retention|foreign currency|exchange rate|multi[- ]currency|multiple currencies|partial payment|installments?|customs duty|tax exempt|tax exemption|mixed tax)\b/i.test(normalized)) {
     complexitySignals.push("commercial_or_tax_edge_case");
   }
@@ -499,10 +505,10 @@ export function createInvoiceExtractionProxyHandler(
         fallbackRecoveryAttempted = true;
         httpStatus = undefined;
         fallbackRecoveryFields = [...stillMissing];
-        const fallbackResponse = await fallbackToLlama(
-          isTruncated ? "clairic_truncated_financial_fields" : "clairic_labeled_financial_fields",
-          fallbackRecoveryFields,
-        );
+        const fallbackReason = isTruncated
+          ? (isFlashPrimary ? "clairic_flash_truncated_financial_fields" : "clairic_truncated_financial_fields")
+          : "clairic_labeled_financial_fields";
+        const fallbackResponse = await fallbackToLlama(fallbackReason, fallbackRecoveryFields);
         if (fallbackResponse.ok) {
           try {
             const fallbackExtracted = await readBoundedJson(fallbackResponse, MAX_RESPONSE_BYTES);

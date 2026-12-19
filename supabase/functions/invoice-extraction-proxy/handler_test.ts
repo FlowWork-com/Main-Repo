@@ -234,6 +234,61 @@ Deno.test("recovers an incomplete quantity with a focused Clairic request and pr
   assertEquals(calls[1]?.body.images, input.images);
 });
 
+Deno.test("normalizes numeric fallback strings and rejects prose as an invoice quantity or amount", async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const url = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url, body });
+    if (url.includes("/ai/run/")) {
+      const envelope = clairicEnvelope(String(body.state));
+      envelope.result.truncated = true;
+      (envelope.result.answers.quantity as unknown as Record<string, unknown>)["complete"] = false;
+      (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["complete"] = false;
+      (envelope.result.answers.amount as unknown as Record<string, unknown>)["complete"] = false;
+      return Response.json(envelope);
+    }
+    if (calls.length === 2) {
+      return Response.json({
+        result: {
+          model: "clairic-27b",
+          truncated: false,
+          answers: {
+            quantity: scalarAnswer("number", null),
+            unitRate: scalarAnswer("number", null),
+            amount: scalarAnswer("number", null),
+          },
+          usage: { passes: 1 },
+        },
+      });
+    }
+    return Response.json({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            quantity: "3 units",
+            unitRate: "₹400.00",
+            amount: "about INR 1,200",
+          }),
+        },
+      }],
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(result.quantity, 3);
+  assertEquals(result.unitRate, 400);
+  assertEquals(result.amount, null);
+  assertEquals(calls.length, 3);
+});
+
 Deno.test("uses the slower fallback only when focused financial recovery remains incomplete", async () => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
@@ -249,7 +304,7 @@ Deno.test("uses the slower fallback only when focused financial recovery remains
     return Response.json({
       choices: [{
         message: {
-          content: JSON.stringify({ unitRate: 400, amount: 9999 }),
+          content: JSON.stringify({ unitRate: "₹400.00", amount: 9999 }),
         },
       }],
     });

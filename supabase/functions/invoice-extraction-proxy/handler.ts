@@ -218,7 +218,7 @@ export function createInvoiceExtractionProxyHandler(
                           ? [
                               "Recover only these explicitly printed financial fields from this invoice: " + requestedFields.join(", ") + ".",
                               ...requestedFields.map((field) => field + ": " + CLAIRIC_FIELDS[field].instructions),
-                              "Return one JSON object containing only these keys. Use null for any value that is absent, ambiguous, or unreadable. Never calculate, derive, or infer a value.",
+                              "Return one JSON object containing only these keys. Numeric fields must be JSON numbers, not strings; omit currency symbols and unit labels. Use null for any value that is absent, ambiguous, or unreadable. Never calculate, derive, or infer a value.",
                               "Document text:\\n" + input.text,
                             ].join("\\n")
                           : "Extract one invoice. Return JSON with invoiceNumber, date (YYYY-MM-DD if clear), vendor, description, quantity (printed quantity/qty), unitRate (printed unit price/rate, as a number), billedTo (customer name under Bill To/Billed To/Invoice To, including address if shown), dueDate (printed due date, YYYY-MM-DD if clear), amount (grand total, not balance due), currency (ISO 4217), subtotal, gstAmount (total tax), category, status (pending, approved, or paid). Use null for missing or ambiguous fields. Document text:\\n" + input.text,

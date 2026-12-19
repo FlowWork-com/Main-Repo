@@ -176,7 +176,11 @@ export function createInvoiceExtractionProxyHandler(
     const endpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + CLAIRIC_MODEL_ID;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    const fallbackToLlama = async (reason: string): Promise<Response> => {
+    const fallbackToLlama = async (
+      reason: string,
+      recoveryFields?: readonly CriticalFinancialField[],
+    ): Promise<Response> => {
+      const requestedFields = recoveryFields ? [...recoveryFields] : null;
       const fallbackStartedAt = performance.now();
       const fallbackController = new AbortController();
       const fallbackTimeout = setTimeout(() => fallbackController.abort(), REQUEST_TIMEOUT_MS);
@@ -197,7 +201,10 @@ export function createInvoiceExtractionProxyHandler(
               },
               body: JSON.stringify({
                 model: LEGACY_MODEL_ID,
-                max_tokens: 1800,
+                // A financial recovery only needs a handful of numeric values. Keep the
+                // full extraction budget for primary-provider outages, but bound this
+                // targeted completion so the fallback does not regenerate the whole invoice.
+                max_tokens: requestedFields ? 512 : 1800,
                 temperature: 0.1,
                 response_format: { type: "json_object" },
                 messages: [
@@ -207,7 +214,14 @@ export function createInvoiceExtractionProxyHandler(
                     content: [
                       {
                         type: "text",
-                        text: "Extract one invoice. Return JSON with invoiceNumber, date (YYYY-MM-DD if clear), vendor, description, quantity (printed quantity/qty), unitRate (printed unit price/rate, as a number), billedTo (customer name under Bill To/Billed To/Invoice To, including address if shown), dueDate (printed due date, YYYY-MM-DD if clear), amount (grand total, not balance due), currency (ISO 4217), subtotal, gstAmount (total tax), category, status (pending, approved, or paid). Use null for missing or ambiguous fields. Document text:\\n" + input.text,
+                        text: requestedFields
+                          ? [
+                              "Recover only these explicitly printed financial fields from this invoice: " + requestedFields.join(", ") + ".",
+                              ...requestedFields.map((field) => field + ": " + CLAIRIC_FIELDS[field].instructions),
+                              "Return one JSON object containing only these keys. Use null for any value that is absent, ambiguous, or unreadable. Never calculate, derive, or infer a value.",
+                              "Document text:\\n" + input.text,
+                            ].join("\\n")
+                          : "Extract one invoice. Return JSON with invoiceNumber, date (YYYY-MM-DD if clear), vendor, description, quantity (printed quantity/qty), unitRate (printed unit price/rate, as a number), billedTo (customer name under Bill To/Billed To/Invoice To, including address if shown), dueDate (printed due date, YYYY-MM-DD if clear), amount (grand total, not balance due), currency (ISO 4217), subtotal, gstAmount (total tax), category, status (pending, approved, or paid). Use null for missing or ambiguous fields. Document text:\\n" + input.text,
                       },
                       ...input.images.map((url) => ({ type: "image_url", image_url: { url } })),
                     ],
@@ -256,6 +270,10 @@ export function createInvoiceExtractionProxyHandler(
             primaryModel: CLAIRIC_MODEL_ID,
             fallbackModel: LEGACY_MODEL_ID,
             reason,
+            requestedFields,
+            returnedFields: requestedFields
+              ? requestedFields.filter((field) => isUsableFallbackFinancialValue(extracted[field]))
+              : null,
             clairicDurationMs: Math.max(0, Math.round((fallbackStartedAt - startedAt) * 10) / 10),
             fallbackDurationMs: Math.max(0, Math.round((performance.now() - fallbackStartedAt) * 10) / 10),
             textChars: input.text.length,
@@ -333,6 +351,8 @@ export function createInvoiceExtractionProxyHandler(
       const recoveredFinancialFields: string[] = [];
       let fallbackRecoveryAttempted = false;
       let fallbackRecoveryUsed = false;
+      let fallbackRecoveryFields: CriticalFinancialField[] = [];
+      let fallbackRecoveredFinancialFields: CriticalFinancialField[] = [];
 
       // A truncated response can leave financially critical values null even when
       // other fields are valid. Re-query only the missing numeric fields first,
@@ -393,7 +413,11 @@ export function createInvoiceExtractionProxyHandler(
         if (stillMissing.length > 0 && (hasVisualEvidence || hasPrintedFinancialLabels || result["truncated"] === true)) {
           fallbackRecoveryAttempted = true;
           httpStatus = undefined;
-          const fallbackResponse = await fallbackToLlama("clairic_truncated_financial_fields");
+          fallbackRecoveryFields = [...stillMissing];
+          const fallbackResponse = await fallbackToLlama(
+            "clairic_truncated_financial_fields",
+            fallbackRecoveryFields,
+          );
           if (fallbackResponse.ok) {
             try {
               const fallbackExtracted = await readBoundedJson(fallbackResponse, MAX_RESPONSE_BYTES);
@@ -403,6 +427,7 @@ export function createInvoiceExtractionProxyHandler(
                   if (finalExtracted[field] === null && isUsableFallbackFinancialValue(value)) {
                     finalExtracted[field] = value;
                     recoveredFinancialFields.push(field);
+                    fallbackRecoveredFinancialFields.push(field);
                     fallbackRecoveryUsed = true;
                   }
                 }
@@ -428,6 +453,8 @@ export function createInvoiceExtractionProxyHandler(
           recoveryDurationMs,
           recoveredFinancialFields,
           fallbackRecoveryAttempted,
+          fallbackRecoveryFields,
+          fallbackRecoveredFinancialFields,
           textChars: input.text.length,
           imageCount: input.images.length,
           fallbackUsed: fallbackRecoveryUsed,

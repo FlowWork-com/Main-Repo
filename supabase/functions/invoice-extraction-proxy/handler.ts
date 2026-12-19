@@ -542,7 +542,7 @@ function parseFallbackFinancialNumber(
   // Quantity may include a printed unit suffix. Accept only common unit labels;
   // reject prose such as "about five" rather than treating any string as a value.
   if (field === "quantity") {
-    const match = text.match(/^([+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d{1,2}(?:,\\d{2})*,\\d{3}|\\d+)(?:\\.\\d+)?)(?:\\s*(?:units?|nos?\\.?|pcs?\\.?|pieces?|each))?$/i);
+    const match = text.match(/^([+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)(?:\.\d+)?)(?:\s*(?:units?|nos?\.?|pcs?\.?|pieces?|each))?$/i);
     if (!match) return null;
     const parsed = Number(match[1].replace(/,/g, ""));
     return Number.isFinite(parsed) ? parsed : null;
@@ -550,18 +550,18 @@ function parseFallbackFinancialNumber(
 
   // Monetary recovery accepts explicit currency decorations, not arbitrary prose.
   text = text
-    .replace(/^(?:(?:INR|USD|EUR|GBP|CAD|AUD|JPY|RS\\.?)\\s*|[₹$€£]\\s*)/i, "")
-    .replace(/\\s*(?:INR|USD|EUR|GBP|CAD|AUD|JPY)\\s*$/i, "")
+    .replace(/^(?:(?:INR|USD|EUR|GBP|CAD|AUD|JPY|RS\.?)\s*|[₹$€£]\s*)/i, "")
+    .replace(/\s*(?:INR|USD|EUR|GBP|CAD|AUD|JPY)\s*$/i, "")
     .trim();
 
-  const parenthesizedNegative = /^\\(.*\\)$/.test(text);
+  const parenthesizedNegative = /^\(.*\)$/.test(text);
   if (parenthesizedNegative) text = text.slice(1, -1).trim();
-  const numericPattern = /^[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d{1,2}(?:,\\d{2})*,\\d{3}|\\d+)(?:\\.\\d+)?$/;
+  const numericPattern = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)(?:\.\d+)?$/;
   if (!numericPattern.test(text)) return null;
 
   // Keep ambiguous three-decimal monetary strings null, matching the app's
   // locale-aware amount normalization rather than guessing decimal vs grouping.
-  if (/^\\d+\\.\\d{3}$/.test(text.replace(/,/g, ""))) return null;
+  if (/^\d+\.\d{3}$/.test(text.replace(/,/g, ""))) return null;
 
   const parsed = Number(text.replace(/,/g, "")) * (parenthesizedNegative ? -1 : 1);
   return Number.isFinite(parsed) ? parsed : null;

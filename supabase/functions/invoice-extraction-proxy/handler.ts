@@ -354,11 +354,22 @@ export function createInvoiceExtractionProxyHandler(
       let fallbackRecoveryFields: CriticalFinancialField[] = [];
       const fallbackRecoveredFinancialFields: CriticalFinancialField[] = [];
 
-      // A truncated response can leave financially critical values null even when
-      // other fields are valid. Re-query only the missing numeric fields first,
-      // so we avoid discarding good answers or immediately paying for the slow model.
-      if (missingFinancialFields.length > 0 &&
-          (result["truncated"] === true || hasPrintedFinancialLabels)) {
+      const isTruncated = result["truncated"] === true;
+      const shouldAttemptClairicRecovery =
+        !isTruncated && missingFinancialFields.length > 0 && hasPrintedFinancialLabels;
+      const recoveryStrategy =
+        isTruncated && missingFinancialFields.length > 0
+          ? "direct_targeted_fallback"
+          : shouldAttemptClairicRecovery
+            ? "clairic_then_fallback"
+            : "none";
+
+      // A truncated primary response has already exhausted Clairic's extraction
+      // pass budget. A second Clairic call usually repeats the truncation, so go
+      // directly to the existing guarded Llama recovery for only the missing fields.
+      // Keep focused Clairic recovery for non-truncated answers when the text layer
+      // positively identifies a printed financial label that was missed.
+      if (shouldAttemptClairicRecovery) {
         recoveryAttempted = true;
         const recoveryStartedAt = performance.now();
         const recoveryFields = Object.fromEntries(
@@ -408,33 +419,37 @@ export function createInvoiceExtractionProxyHandler(
           clearTimeout(recoveryTimeout);
           recoveryDurationMs = Math.max(0, Math.round((performance.now() - recoveryStartedAt) * 10) / 10);
         }
+      }
 
-        const stillMissing = missingCriticalFinancialFields(finalExtracted);
-        if (stillMissing.length > 0 && (hasVisualEvidence || hasPrintedFinancialLabels || result["truncated"] === true)) {
-          fallbackRecoveryAttempted = true;
-          httpStatus = undefined;
-          fallbackRecoveryFields = [...stillMissing];
-          const fallbackResponse = await fallbackToLlama(
-            "clairic_truncated_financial_fields",
-            fallbackRecoveryFields,
-          );
-          if (fallbackResponse.ok) {
-            try {
-              const fallbackExtracted = await readBoundedJson(fallbackResponse, MAX_RESPONSE_BYTES);
-              if (isRecord(fallbackExtracted)) {
-                for (const field of stillMissing) {
-                  const value = parseFallbackFinancialNumber(field, fallbackExtracted[field]);
-                  if (finalExtracted[field] === null && value !== null) {
-                    finalExtracted[field] = value;
-                    recoveredFinancialFields.push(field);
-                    fallbackRecoveredFinancialFields.push(field);
-                    fallbackRecoveryUsed = true;
-                  }
+      const stillMissing = missingCriticalFinancialFields(finalExtracted);
+      const shouldAttemptFallback = stillMissing.length > 0 && (
+        isTruncated ||
+        (recoveryAttempted && (hasVisualEvidence || hasPrintedFinancialLabels))
+      );
+      if (shouldAttemptFallback) {
+        fallbackRecoveryAttempted = true;
+        httpStatus = undefined;
+        fallbackRecoveryFields = [...stillMissing];
+        const fallbackResponse = await fallbackToLlama(
+          isTruncated ? "clairic_truncated_financial_fields" : "clairic_labeled_financial_fields",
+          fallbackRecoveryFields,
+        );
+        if (fallbackResponse.ok) {
+          try {
+            const fallbackExtracted = await readBoundedJson(fallbackResponse, MAX_RESPONSE_BYTES);
+            if (isRecord(fallbackExtracted)) {
+              for (const field of stillMissing) {
+                const value = parseFallbackFinancialNumber(field, fallbackExtracted[field]);
+                if (finalExtracted[field] === null && value !== null) {
+                  finalExtracted[field] = value;
+                  recoveredFinancialFields.push(field);
+                  fallbackRecoveredFinancialFields.push(field);
+                  fallbackRecoveryUsed = true;
                 }
               }
-            } catch {
-              // Keep null for any value that could not be safely recovered.
             }
+          } catch {
+            // Keep null for any value that could not be safely recovered.
           }
         }
       }
@@ -450,6 +465,7 @@ export function createInvoiceExtractionProxyHandler(
           nullFieldCount: Object.values(finalExtracted).filter((field) => field === null).length,
           missingCriticalFinancialFields: missingCriticalFinancialFields(finalExtracted),
           recoveryAttempted,
+          recoveryStrategy,
           recoveryDurationMs,
           recoveredFinancialFields,
           fallbackRecoveryAttempted,

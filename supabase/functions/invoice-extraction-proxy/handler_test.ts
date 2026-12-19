@@ -194,7 +194,7 @@ Deno.test("does not use uncertain values or calculated typed values from Clairic
 });
 
 Deno.test("uses focused Clairic recovery for a non-truncated missing field with a printed label", async () => {
-  const labeledInput = { ...input, text: "Invoice # 123\\nQty | Unit Rate | Total\\n3 | ₹400 | ₹1,200" };
+  const labeledInput = { ...input, text: "Invoice # 123\nQty | Unit Rate | Total\n3 | ₹400 | ₹1,200" };
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
     const url = String(inputValue);

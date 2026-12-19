@@ -121,11 +121,18 @@ function selectInvoiceModel(
   if (input.images.length > 1) complexitySignals.push("multiple_visual_pages");
   if (text.length > 5_000) complexitySignals.push("long_document_text");
   if (input.images.length > 0 && text.length < 250) complexitySignals.push("weak_selectable_text");
-  if (/\\b(?:credit note|debit note|pro\\s*forma|reverse charge|withholding|tds|tcs|retention|foreign currency|exchange rate|multi[- ]currency|multiple currencies|partial payment|installments?|customs duty|tax exempt|tax exemption|mixed tax)\\b/i.test(normalized)) {
+  if (/\b(?:credit note|debit note|pro\s*forma|reverse charge|withholding|tds|tcs|retention|foreign currency|exchange rate|multi[- ]currency|multiple currencies|partial payment|installments?|customs duty|tax exempt|tax exemption|mixed tax)\b/i.test(normalized)) {
     complexitySignals.push("commercial_or_tax_edge_case");
   }
-  const currencyMarkers = normalized.match(/\\b(?:inr|usd|eur|gbp|cad|aud|jpy)\\b|[₹$€£]/g) ?? [];
-  if (new Set(currencyMarkers).size > 1) complexitySignals.push("multiple_currency_markers");
+  const currencyMarkers = normalized.match(/\b(?:inr|usd|eur|gbp|cad|aud|jpy)\b|[₹$€£]/g) ?? [];
+  const currencyKinds = new Set(currencyMarkers.map((marker) => {
+    if (marker === "₹" || marker === "inr") return "INR";
+    if (marker === "$" || marker === "usd") return "USD";
+    if (marker === "€" || marker === "eur") return "EUR";
+    if (marker === "£" || marker === "gbp") return "GBP";
+    return marker.toUpperCase();
+  }));
+  if (currencyKinds.size > 1) complexitySignals.push("multiple_currency_markers");
 
   // Retain a safe compatibility route if an older deployment explicitly pins
   // the legacy model profile. Otherwise choose automatically by document need.

@@ -277,7 +277,6 @@ Deno.test("normalizes numeric fallback strings and rejects prose as an invoice q
   assertEquals(calls[1]?.body.max_tokens, 512);
 });
 
-
 Deno.test("selects Clairic Flash only when explicitly configured and retains targeted numeric fallback", async () => {
   const flashEnvironment = {
     ...environment,

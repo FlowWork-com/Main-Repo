@@ -277,6 +277,50 @@ Deno.test("normalizes numeric fallback strings and rejects prose as an invoice q
   assertEquals(calls[1]?.body.max_tokens, 512);
 });
 
+Deno.test("selects Clairic Flash only when explicitly configured and retains targeted numeric fallback", async () => {
+  const flashEnvironment = {
+    ...environment,
+    FLOWWORK_INVOICE_MODEL: "@cf/cloudflare/clairic-flash",
+  };
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const url = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url, body });
+    if (url.includes("/ai/run/")) {
+      const envelope = clairicEnvelope(String(body.state));
+      envelope.result.truncated = true;
+      (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["complete"] = false;
+      return Response.json(envelope);
+    }
+    return Response.json({
+      choices: [{
+        message: {
+          content: JSON.stringify({ unitRate: "₹400.00" }),
+        },
+      }],
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(flashEnvironment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(result.quantity, 3);
+  assertEquals(result.unitRate, 400);
+  assertEquals(result.amount, 1200);
+  assertEquals(calls.length, 2);
+  assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic-flash");
+  assertEquals(calls[0]?.body.model, "clairic-flash");
+  assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
+  assertEquals(calls[1]?.body.model, "@cf/meta/llama-4-scout-17b-16e-instruct");
+  assertEquals(calls[1]?.body.max_tokens, 512);
+});
+
 Deno.test("uses targeted Llama fallback directly when the primary response is truncated", async () => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {

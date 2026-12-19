@@ -352,7 +352,7 @@ export function createInvoiceExtractionProxyHandler(
       let fallbackRecoveryAttempted = false;
       let fallbackRecoveryUsed = false;
       let fallbackRecoveryFields: CriticalFinancialField[] = [];
-      let fallbackRecoveredFinancialFields: CriticalFinancialField[] = [];
+      const fallbackRecoveredFinancialFields: CriticalFinancialField[] = [];
 
       // A truncated response can leave financially critical values null even when
       // other fields are valid. Re-query only the missing numeric fields first,

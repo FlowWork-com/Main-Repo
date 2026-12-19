@@ -193,7 +193,8 @@ Deno.test("does not use uncertain values or calculated typed values from Clairic
   assertEquals(result.date, null);
 });
 
-Deno.test("recovers an incomplete quantity with a focused Clairic request and preserves complete fields", async () => {
+Deno.test("uses focused Clairic recovery for a non-truncated missing field with a printed label", async () => {
+  const labeledInput = { ...input, text: "Invoice # 123\\nQty | Unit Rate | Total\\n3 | ₹400 | ₹1,200" };
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
     const url = String(inputValue);
@@ -201,7 +202,6 @@ Deno.test("recovers an incomplete quantity with a focused Clairic request and pr
     calls.push({ url, body });
     if (calls.length === 1) {
       const envelope = clairicEnvelope(String(body.state));
-      envelope.result.truncated = true;
       (envelope.result.answers.quantity as unknown as Record<string, unknown>)["complete"] = false;
       return Response.json(envelope);
     }
@@ -218,7 +218,7 @@ Deno.test("recovers an incomplete quantity with a focused Clairic request and pr
   const response = await handler(new Request("https://proxy.test/", {
     method: "POST",
     headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
-    body: JSON.stringify(input),
+    body: JSON.stringify(labeledInput),
   }));
 
   assertEquals(response.status, 200);
@@ -248,20 +248,6 @@ Deno.test("normalizes numeric fallback strings and rejects prose as an invoice q
       (envelope.result.answers.amount as unknown as Record<string, unknown>)["complete"] = false;
       return Response.json(envelope);
     }
-    if (calls.length === 2) {
-      return Response.json({
-        result: {
-          model: "clairic-27b",
-          truncated: false,
-          answers: {
-            quantity: scalarAnswer("number", null),
-            unitRate: scalarAnswer("number", null),
-            amount: scalarAnswer("number", null),
-          },
-          usage: { passes: 1 },
-        },
-      });
-    }
     return Response.json({
       choices: [{
         message: {
@@ -286,10 +272,12 @@ Deno.test("normalizes numeric fallback strings and rejects prose as an invoice q
   assertEquals(result.quantity, 3);
   assertEquals(result.unitRate, 400);
   assertEquals(result.amount, null);
-  assertEquals(calls.length, 3);
+  assertEquals(calls.length, 2);
+  assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
+  assertEquals(calls[1]?.body.max_tokens, 512);
 });
 
-Deno.test("uses the slower fallback only when focused financial recovery remains incomplete", async () => {
+Deno.test("uses targeted Llama fallback directly when the primary response is truncated", async () => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
     const url = String(inputValue);
@@ -321,10 +309,10 @@ Deno.test("uses the slower fallback only when focused financial recovery remains
   assertEquals(result.quantity, 3);
   assertEquals(result.unitRate, 400);
   assertEquals(result.amount, 1200);
-  assertEquals(calls.length, 3);
-  assertStringIncludes(calls[2]?.url ?? "", "/ai/v1/chat/completions");
-  assertEquals(calls[2]?.body.max_tokens, 512);
-  const fallbackMessages = calls[2]?.body.messages as Array<{
+  assertEquals(calls.length, 2);
+  assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
+  assertEquals(calls[1]?.body.max_tokens, 512);
+  const fallbackMessages = calls[1]?.body.messages as Array<{
     role: string;
     content: Array<{ type?: string; text?: string }>;
   }>;

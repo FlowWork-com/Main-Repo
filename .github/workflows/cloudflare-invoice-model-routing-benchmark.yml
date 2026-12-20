@@ -1,0 +1,62 @@
+name: Cloudflare invoice model-routing benchmark
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flowwork-cloudflare-invoice-model-routing-benchmark
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: Compare full Clairic and Clairic Flash on synthetic invoice
+    if: github.ref == 'refs/heads/main'
+    environment:
+      # Existing secret context only; this workflow does not deploy or access a staging app.
+      name: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.6
+
+      - name: Validate Cloudflare benchmark configuration
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo "::error::Add CLOUDFLARE_ACCOUNT_ID as a variable in the existing GitHub Actions staging environment."
+            exit 1
+          fi
+          if [[ ! "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]; then
+            echo "::error::CLOUDFLARE_ACCOUNT_ID must be a 32-character hexadecimal account ID."
+            exit 1
+          fi
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::error::Add CLOUDFLARE_API_TOKEN as a secret in the existing GitHub Actions staging environment."
+            exit 1
+          fi
+          echo "Cloudflare account ID and token are present; token value will not be printed."
+
+      - name: Run paired Clairic and Flash benchmark
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          deno run \
+            --config supabase/functions/execute-tool/deno.json \
+            --node-modules-dir=auto \
+            --allow-env=CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_API_TOKEN \
+            --allow-net=api.cloudflare.com \
+            scripts/cloudflare-invoice-model-routing-benchmark.ts

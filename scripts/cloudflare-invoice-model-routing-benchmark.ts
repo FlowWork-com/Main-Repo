@@ -154,15 +154,31 @@ async function runAttempt(
       };
     }
     const envelope: unknown = await response.json();
-    if (!isRecord(envelope) || !isRecord(envelope.result) || !isRecord(envelope.result.answers)) {
+    if (!isRecord(envelope)) {
       return {
         model: model.label, round, durationMs: Math.round(performance.now() - startedAt),
         matchedFields: 0, matchedCriticalFields: 0, strictConfidencePassed: false,
         truncated: false, passes: null, acceptable: false, error: "Invalid response envelope",
       };
     }
-    const result = envelope.result;
-    const answers = result.answers;
+    const resultValue = envelope.result;
+    if (!isRecord(resultValue)) {
+      return {
+        model: model.label, round, durationMs: Math.round(performance.now() - startedAt),
+        matchedFields: 0, matchedCriticalFields: 0, strictConfidencePassed: false,
+        truncated: false, passes: null, acceptable: false, error: "Invalid response envelope",
+      };
+    }
+    const answersValue = resultValue.answers;
+    if (!isRecord(answersValue)) {
+      return {
+        model: model.label, round, durationMs: Math.round(performance.now() - startedAt),
+        matchedFields: 0, matchedCriticalFields: 0, strictConfidencePassed: false,
+        truncated: false, passes: null, acceptable: false, error: "Invalid response envelope",
+      };
+    }
+    const result = resultValue;
+    const answers: Record<string, unknown> = answersValue;
     const actual = Object.fromEntries(
       (Object.keys(EXPECTED) as ExpectedField[]).map((field) => [
         field,

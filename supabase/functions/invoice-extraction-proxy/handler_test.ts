@@ -416,7 +416,7 @@ Deno.test("recovers labeled critical financial values from selectable text befor
       "Subtotal: ₹1,000.00",
       "GST Amount: ₹200.00",
       "Grand Total: ₹1,200.00",
-    ].join("\\n"),
+    ].join("\n"),
   };
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
@@ -460,7 +460,7 @@ Deno.test("does not infer critical financial values from multi-row tables, balan
       "Balance Due: ₹2,200.00",
       "GST Rate: 18%",
       "Routine office supply purchase. ".repeat(10),
-    ].join("\\n"),
+    ].join("\n"),
   };
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {

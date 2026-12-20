@@ -176,7 +176,7 @@ Deno.test("maps an upstream network failure to a safe 502", async () => {
   assertEquals((await response.json()).error, "PROVIDER_NETWORK_ERROR");
 });
 
-Deno.test("does not use uncertain values or calculated typed values from Clairic", async () => {
+Deno.test("rejects uncertain Clairic values but accepts an explicit total from source text", async () => {
   const fetcher: typeof fetch = async (_inputValue, init) => {
     const body = JSON.parse(String(init?.body));
     const envelope = clairicEnvelope(String(body.state));
@@ -193,12 +193,12 @@ Deno.test("does not use uncertain values or calculated typed values from Clairic
   }));
   assertEquals(response.status, 200);
   const result = await response.json();
-  assertEquals(result.amount, null);
+  assertEquals(result.amount, 1200);
   assertEquals(result.quantity, null);
   assertEquals(result.date, null);
 });
 
-Deno.test("uses focused Clairic recovery for a non-truncated missing field with a printed label", async () => {
+Deno.test("recovers a non-truncated missing field from a printed table row without another model call", async () => {
   const labeledInput = { ...input, text: "Invoice # 123\nQty | Unit Rate | Total\n3 | ₹400 | ₹1,200" };
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
@@ -233,13 +233,15 @@ Deno.test("uses focused Clairic recovery for a non-truncated missing field with 
   assertEquals(result.amount, 1200);
   assertEquals(result.quantity, 3);
   assertEquals(result.unitRate, 400);
-  assertEquals(calls.length, 2);
-  const recoveryFields = calls[1]?.body.fields as Record<string, unknown>;
-  assertEquals(Object.keys(recoveryFields), ["quantity"]);
-  assertEquals(calls[1]?.body.images, input.images);
+  assertEquals(calls.length, 1);
+  assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
 });
 
-Deno.test("normalizes numeric fallback strings and rejects prose as an invoice quantity or amount", async () => {
+Deno.test("normalizes numeric fallback strings and rejects prose when source text has no matching labels", async () => {
+  const fallbackInput = {
+    ...input,
+    text: "Invoice # 123\nVendor: Synthetic Supply\nDescription: Office stationery",
+  };
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
     const url = String(inputValue);
@@ -269,7 +271,7 @@ Deno.test("normalizes numeric fallback strings and rejects prose as an invoice q
   const response = await handler(new Request("https://proxy.test/", {
     method: "POST",
     headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
-    body: JSON.stringify(input),
+    body: JSON.stringify(fallbackInput),
   }));
 
   assertEquals(response.status, 200);

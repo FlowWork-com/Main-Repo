@@ -410,7 +410,8 @@ Deno.test("uses targeted Llama fallback directly when a Flash response is trunca
     if (url.includes("/ai/run/")) {
       const envelope = clairicEnvelope(String(body.state));
       envelope.result.truncated = true;
-      for (const field of ["quantity", "unitRate", "amount", "subtotal", "gstAmount"]) {
+      const incompleteFields = ["quantity", "unitRate", "amount", "subtotal", "gstAmount"] as const;
+      for (const field of incompleteFields) {
         (envelope.result.answers[field] as unknown as Record<string, unknown>)["complete"] = false;
       }
       return Response.json(envelope);

@@ -114,6 +114,8 @@ jobs:
         run: deno check --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto --unstable-sloppy-imports scripts/cloudflare-invoice-api-smoke.ts
       - name: Check Cloudflare Clairic invoice API smoke script
         run: deno check --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto --unstable-sloppy-imports scripts/cloudflare-clairic-invoice-api-smoke.ts
+      - name: Check Cloudflare invoice model-routing benchmark script
+        run: deno check --config supabase/functions/execute-tool/deno.json --node-modules-dir=auto scripts/cloudflare-invoice-model-routing-benchmark.ts
       - name: Check and test AI-assisted PR review script
         run: |
           node --check scripts/ai-pr-review.mjs

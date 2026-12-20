@@ -678,7 +678,12 @@ function parseUniqueLabeledFinancialNumber(
 function splitInvoiceTableCells(line: string): string[] | null {
   if (line.includes("|")) return line.split("|").map((cell) => cell.trim());
   if (line.includes("\t")) return line.split("\t").map((cell) => cell.trim());
-  return null;
+
+  // preservePdfTextLayout emits two spaces for moderate PDF column gaps.
+  // Treat those as cell boundaries, but keep ordinary spaces inside labels
+  // such as "Unit Rate" intact.
+  const alignedCells = line.trim().split(/\s{2,}/);
+  return alignedCells.length > 1 ? alignedCells.map((cell) => cell.trim()) : null;
 }
 
 function recoverSingleRowQuantityAndRate(text: string): TextFinancialRecovery {
@@ -728,7 +733,7 @@ function recoverCriticalFinancialFieldsFromText(
     quantity: "(?:qty|quantity)",
     unitRate: "(?:unit\\s*(?:rate|price)|rate\\s+(?:per|/)\\s+unit|price\\s+(?:per|/)\\s+unit)",
     amount: "(?:grand\\s+total|invoice\\s+total|total\\s+(?:amount|payable|due)|total)",
-    subtotal: "(?:taxable\\s+)?sub\\s*total",
+    subtotal: "(?:(?:taxable\\s+(?:value|amount))|(?:taxable\\s+)?sub\\s*total)",
     gstAmount: "(?:(?:total\\s+)?(?:gst|vat|tax|sales\\s+tax)(?:\\s+(?:amount|value|total))?)",
   };
 

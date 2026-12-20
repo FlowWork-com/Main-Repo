@@ -92,8 +92,8 @@ function valuesMatch(field: ExpectedField, actual: string | number | null): bool
   if (typeof expected === "number") {
     return typeof actual === "number" && Math.abs(actual - expected) <= 0.01;
   }
-  const left = String(actual).trim().replace(/\\s+/g, " ");
-  const right = expected.trim().replace(/\\s+/g, " ");
+  const left = String(actual).trim().replace(/\s+/g, " ");
+  const right = expected.trim().replace(/\s+/g, " ");
   if (field === "vendor" || field === "description") {
     return left.toLocaleLowerCase("en-US") === right.toLocaleLowerCase("en-US");
   }
@@ -122,7 +122,7 @@ function buildState(): string {
     "The invoice has one line item and no separate commercial schedules.",
     "Source record: " + "standard office stationery purchase. ".repeat(12),
     "--- END INVOICE SOURCE ---",
-  ].join("\\n");
+  ].join("\n");
 }
 
 async function runAttempt(

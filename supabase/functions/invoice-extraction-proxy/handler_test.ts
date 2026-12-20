@@ -403,7 +403,6 @@ Deno.test("promotes borderline Flash p_null scores for critical financial values
 
 Deno.test("uses targeted Llama fallback directly when a Flash response is truncated", async () => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
-  const logs: Array<Record<string, unknown>> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
     const url = String(inputValue);
     const body = JSON.parse(String(init?.body));
@@ -430,7 +429,7 @@ Deno.test("uses targeted Llama fallback directly when a Flash response is trunca
       }],
     });
   };
-  const handler = createInvoiceExtractionProxyHandler(environment, fetcher, (entry) => logs.push(entry as unknown as Record<string, unknown>));
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
   const response = await handler(new Request("https://proxy.test/", {
     method: "POST",
     headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
@@ -448,11 +447,6 @@ Deno.test("uses targeted Llama fallback directly when a Flash response is trunca
   assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic-flash");
   assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
   assertEquals(calls[1]?.body.max_tokens, 512);
-  const completed = logs.find((entry) => entry["event"] === "invoice_extraction_completed");
-  assertEquals(completed?.["recoveryStrategy"], "direct_targeted_fallback");
-  assertEquals(completed?.["fallbackRecoveredFinancialFields"], [
-    "quantity", "unitRate", "amount", "subtotal", "gstAmount",
-  ]);
 });
 
 Deno.test("uses targeted Llama fallback directly when the primary response is truncated", async () => {

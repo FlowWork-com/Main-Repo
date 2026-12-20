@@ -682,12 +682,11 @@ function parseUniqueLabeledFinancialNumber(
 
 function splitInvoiceTableCells(line: string): string[] | null {
   if (line.includes("|")) return line.split("|").map((cell) => cell.trim());
-  if (line.includes("\t")) return line.split("\t").map((cell) => cell.trim());
 
-  // preservePdfTextLayout emits two spaces for moderate PDF column gaps.
-  // Treat those as cell boundaries, but keep ordinary spaces inside labels
-  // such as "Unit Rate" intact.
-  const alignedCells = line.trim().split(/\s{2,}/);
+  // preservePdfTextLayout can mix tabs (large column gaps) and two spaces
+  // (moderate gaps) on the same PDF.js line. Split on both delimiters; only
+  // ordinary single spaces inside labels such as "Unit Rate" stay intact.
+  const alignedCells = line.trim().split(/(?:\t+|\s{2,})/);
   return alignedCells.length > 1 ? alignedCells.map((cell) => cell.trim()) : null;
 }
 

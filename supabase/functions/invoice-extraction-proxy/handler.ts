@@ -414,7 +414,18 @@ export function createInvoiceExtractionProxyHandler(
       const result = isRecord(envelope) && isRecord(envelope["result"]) ? envelope["result"] : {};
       const usage = isRecord(result["usage"]) ? result["usage"] : {};
       const finalExtracted: Record<string, unknown> = { ...extracted };
-      const missingFinancialFields = missingCriticalFinancialFields(finalExtracted);
+      let missingFinancialFields = missingCriticalFinancialFields(finalExtracted);
+      const textRecoveryAttempted = input.text.trim().length > 0 && missingFinancialFields.length > 0;
+      const textRecoveredFinancialFields: CriticalFinancialField[] = [];
+      const textRecovery = recoverCriticalFinancialFieldsFromText(input.text, missingFinancialFields);
+      for (const field of missingFinancialFields) {
+        const value = textRecovery[field];
+        if (finalExtracted[field] === null && value !== undefined && Number.isFinite(value)) {
+          finalExtracted[field] = value;
+          textRecoveredFinancialFields.push(field);
+        }
+      }
+      missingFinancialFields = missingCriticalFinancialFields(finalExtracted);
       const hasVisualEvidence = input.images.length > 0;
       const hasPrintedFinancialLabels = /\b(?:qty|quantity|unit\s*(?:rate|price)|rate\s*(?:per|\/)\s*unit|price\s*(?:per|\/)\s*unit)\b/i.test(input.text);
       let recoveryAttempted = false;
@@ -551,6 +562,8 @@ export function createInvoiceExtractionProxyHandler(
           recoveryStrategy,
           recoveryDurationMs,
           recoveredFinancialFields,
+          textRecoveryAttempted,
+          textRecoveredFinancialFields,
           fallbackRecoveryAttempted,
           fallbackRecoveryFields,
           fallbackRecoveredFinancialFields,
@@ -639,6 +652,102 @@ function readClairicStatus(value: unknown): "pending" | "approved" | "paid" | nu
 
 function missingCriticalFinancialFields(value: Readonly<Record<string, unknown>>): CriticalFinancialField[] {
   return CRITICAL_FINANCIAL_FIELDS.filter((field) => value[field] === null || value[field] === undefined);
+}
+
+type TextFinancialRecovery = Partial<Record<CriticalFinancialField, number>>;
+
+function parseUniqueLabeledFinancialNumber(
+  text: string,
+  field: CriticalFinancialField,
+  labelPattern: string,
+): number | null {
+  const linePattern = new RegExp("^\\s*(?:" + labelPattern + ")\\s*(?::|=|\\s)\\s*(.*?)\\s*$", "i");
+  const matches: number[] = [];
+
+  for (const line of text.split(/\\r?\\n/)) {
+    const match = line.match(linePattern);
+    if (!match?.[1]) continue;
+    const parsed = parseFallbackFinancialNumber(field, match[1]);
+    if (parsed !== null) matches.push(parsed);
+  }
+
+  // Repeated or conflicting labels are ambiguous; leave them to the model review.
+  return matches.length === 1 ? matches[0] ?? null : null;
+}
+
+function splitInvoiceTableCells(line: string): string[] | null {
+  if (line.includes("|")) return line.split("|").map((cell) => cell.trim());
+  if (line.includes("\\t")) return line.split("\\t").map((cell) => cell.trim());
+  return null;
+}
+
+function recoverSingleRowQuantityAndRate(text: string): TextFinancialRecovery {
+  const lines = text.split(/\\r?\\n/);
+  const candidateRows: Array<{ quantity: number; unitRate: number }> = [];
+  let matchingHeaderCount = 0;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const header = splitInvoiceTableCells(lines[index] ?? "");
+    if (!header) continue;
+
+    const quantityIndex = header.findIndex((cell) => /^(?:qty|quantity)$/i.test(cell));
+    const rateIndex = header.findIndex((cell) =>
+      /^(?:unit\\s*rate|unit\\s*price|rate\\s+per\\s+unit|price\\s+per\\s+unit)$/i.test(cell)
+    );
+    if (quantityIndex < 0 || rateIndex < 0) continue;
+    matchingHeaderCount += 1;
+
+    for (let rowIndex = index + 1; rowIndex < lines.length; rowIndex += 1) {
+      const cells = splitInvoiceTableCells(lines[rowIndex] ?? "");
+      if (!cells) break;
+      if (cells.length <= Math.max(quantityIndex, rateIndex)) continue;
+
+      const quantity = parseFallbackFinancialNumber("quantity", cells[quantityIndex]);
+      const unitRate = parseFallbackFinancialNumber("unitRate", cells[rateIndex]);
+      if (quantity !== null && unitRate !== null) {
+        candidateRows.push({ quantity, unitRate });
+      }
+    }
+  }
+
+  // Only trust a single clearly column-labelled item row. Never aggregate rows.
+  if (matchingHeaderCount !== 1 || candidateRows.length !== 1) return {};
+  return {
+    quantity: candidateRows[0]?.quantity,
+    unitRate: candidateRows[0]?.unitRate,
+  };
+}
+
+function recoverCriticalFinancialFieldsFromText(
+  text: string,
+  missingFields: readonly CriticalFinancialField[],
+): TextFinancialRecovery {
+  if (!text.trim() || missingFields.length === 0) return {};
+  const recovered: TextFinancialRecovery = {};
+  const labels: Record<CriticalFinancialField, string> = {
+    quantity: "(?:qty|quantity)",
+    unitRate: "(?:unit\\s*(?:rate|price)|rate\\s+(?:per|/)\\s+unit|price\\s+(?:per|/)\\s+unit)",
+    amount: "(?:grand\\s+total|invoice\\s+total|total\\s+(?:amount|payable|due)|total)",
+    subtotal: "(?:taxable\\s+)?sub\\s*total",
+    gstAmount: "(?:(?:total\\s+)?(?:gst|vat|tax|sales\\s+tax)(?:\\s+(?:amount|value|total))?)",
+  };
+
+  for (const field of missingFields) {
+    const value = parseUniqueLabeledFinancialNumber(text, field, labels[field]);
+    if (value !== null) recovered[field] = value;
+  }
+
+  if (missingFields.includes("quantity") || missingFields.includes("unitRate")) {
+    const rowValues = recoverSingleRowQuantityAndRate(text);
+    if (recovered.quantity === undefined && rowValues.quantity !== undefined) {
+      recovered.quantity = rowValues.quantity;
+    }
+    if (recovered.unitRate === undefined && rowValues.unitRate !== undefined) {
+      recovered.unitRate = rowValues.unitRate;
+    }
+  }
+
+  return recovered;
 }
 
 function parseFallbackFinancialNumber(

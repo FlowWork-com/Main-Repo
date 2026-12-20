@@ -112,7 +112,6 @@ type InvoiceModelSelection = {
  */
 function selectInvoiceModel(
   input: Pick<ExtractInput, "text" | "images">,
-  configuredModel: string,
 ): InvoiceModelSelection {
   const text = input.text.trim();
   const normalized = text.toLowerCase();
@@ -140,11 +139,9 @@ function selectInvoiceModel(
   }));
   if (currencyKinds.size > 1) complexitySignals.push("multiple_currency_markers");
 
-  // Retain a safe compatibility route if an older deployment explicitly pins
-  // the legacy model profile. Otherwise choose automatically by document need.
-  if (configuredModel === LEGACY_MODEL_ID) {
-    return { modelId: CLAIRIC_MODEL_ID, modelName: "clairic", route: "full", reason: "legacy_profile_compatibility" };
-  }
+  // FLOWWORK_INVOICE_MODEL remains a validated compatibility setting, but it
+  // must not pin the primary model. Route every invoice by document requirements
+  // so older deployments also use Flash for clear, low-complexity invoices.
   if (complexitySignals.length > 0) {
     return {
       modelId: CLAIRIC_MODEL_ID,
@@ -230,7 +227,7 @@ export function createInvoiceExtractionProxyHandler(
       return fail(400, "INVALID_REQUEST");
     }
 
-    const modelSelection = selectInvoiceModel(input, modelId ?? "");
+    const modelSelection = selectInvoiceModel(input);
     const primaryClairicModelId = modelSelection.modelId;
     const primaryClairicModelName = modelSelection.modelName;
 

@@ -6,7 +6,7 @@ const environment = {
   FLOWWORK_INVOICE_PROXY_TOKEN: token,
   FLOWWORK_INVOICE_API_KEY: "cloudflare-test-token",
   FLOWWORK_INVOICE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
-  FLOWWORK_INVOICE_MODEL: "@cf/cloudflare/clairic",
+  FLOWWORK_INVOICE_MODEL: "@cf/meta/llama-4-scout-17b-16e-instruct",
   FLOWWORK_INVOICE_BASE_URL: "https://api.cloudflare.com/client/v4",
 };
 const input = {
@@ -282,7 +282,7 @@ Deno.test("normalizes numeric fallback strings and rejects prose as an invoice q
   assertEquals(calls[1]?.body.max_tokens, 512);
 });
 
-Deno.test("routes clear single-document invoices to Clairic Flash automatically", async () => {
+Deno.test("routes clear single-document invoices to Flash even with the legacy model configuration", async () => {
   let capturedUrl = "";
   let capturedBody: Record<string, unknown> = {};
   const fetcher: typeof fetch = async (inputValue, init) => {

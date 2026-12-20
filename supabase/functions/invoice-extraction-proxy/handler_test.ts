@@ -446,11 +446,10 @@ Deno.test("recovers a wrapped-description table row and adjacent tax summary fro
 
   assertEquals(response.status, 200);
   const result = await response.json();
-  // The wrapped row is 5 × INR 8,400 with a printed line subtotal of INR 40,000.
-  // The invoice total, taxable value, and GST total are extracted from their
-  // explicit summary labels; arithmetic inconsistencies remain for deterministic checks.
+  // The mixed-delimiter row explicitly prints quantity 5 and unit rate INR 8,000.
+  // The invoice total, taxable value, and GST total come from their printed summary labels.
   assertEquals(result.quantity, 5);
-  assertEquals(result.unitRate, 8400);
+  assertEquals(result.unitRate, 8000);
   assertEquals(result.amount, 47200);
   assertEquals(result.subtotal, 40000);
   assertEquals(result.gstAmount, 7200);

@@ -667,7 +667,12 @@ function parseUniqueLabeledFinancialNumber(
   for (const line of text.split(/\r?\n/)) {
     const match = line.match(linePattern);
     if (!match?.[1]) continue;
-    const parsed = parseFallbackFinancialNumber(field, match[1]);
+
+    // Some invoice PDFs place a second table beside the tax summary (for
+    // example, "Amount in Words"). Only inspect the first value cell after
+    // the explicit label; unrelated adjacent-column text must not poison it.
+    const valueCell = match[1].split(/\s{2,}|\t+/).map((cell) => cell.trim()).find(Boolean);
+    const parsed = parseFallbackFinancialNumber(field, valueCell ?? match[1]);
     if (parsed !== null) matches.push(parsed);
   }
 
@@ -686,6 +691,14 @@ function splitInvoiceTableCells(line: string): string[] | null {
   return alignedCells.length > 1 ? alignedCells.map((cell) => cell.trim()) : null;
 }
 
+function isInvoiceRowNumberHeader(cell: string): boolean {
+  return /^(?:#|no\.?|sr\.?\s*(?:no\.?)?|item\s*no\.?)$/i.test(cell.trim());
+}
+
+function isDescriptionHeader(cell: string): boolean {
+  return /\b(?:description|particulars)\b|^(?:item|goods(?:\s*\/\s*services)?|product|service)$/i.test(cell.trim());
+}
+
 function recoverSingleRowQuantityAndRate(text: string): TextFinancialRecovery {
   const lines = text.split(/\r?\n/);
   const candidateRows: Array<{ quantity: number; unitRate: number }> = [];
@@ -695,20 +708,41 @@ function recoverSingleRowQuantityAndRate(text: string): TextFinancialRecovery {
     const header = splitInvoiceTableCells(lines[index] ?? "");
     if (!header) continue;
 
-    const quantityIndex = header.findIndex((cell) => /^(?:qty|quantity)$/i.test(cell));
+    const quantityIndex = header.findIndex((cell) =>
+      /^(?:qty\.?(?:\s*\([^)]*\))?|quantity(?:\s*\([^)]*\))?)$/i.test(cell)
+    );
     const rateIndex = header.findIndex((cell) =>
-      /^(?:unit\s*rate|unit\s*price|rate\s+per\s+unit|price\s+per\s+unit)$/i.test(cell)
+      /^(?:unit\s*(?:rate|price)|rate\s+per\s+unit|price\s+per\s+unit)(?:\s*\([^)]*\))?$/i.test(cell)
     );
     if (quantityIndex < 0 || rateIndex < 0) continue;
     matchingHeaderCount += 1;
 
+    const descriptionIndex = header.findIndex(isDescriptionHeader);
+    const supportsWrappedDescription = descriptionIndex > 0 &&
+      descriptionIndex < quantityIndex &&
+      isInvoiceRowNumberHeader(header[0] ?? "");
+
     for (let rowIndex = index + 1; rowIndex < lines.length; rowIndex += 1) {
       const cells = splitInvoiceTableCells(lines[rowIndex] ?? "");
-      if (!cells) break;
-      if (cells.length <= Math.max(quantityIndex, rateIndex)) continue;
+      if (!cells) continue;
 
-      const quantity = parseFallbackFinancialNumber("quantity", cells[quantityIndex]);
-      const unitRate = parseFallbackFinancialNumber("unitRate", cells[rateIndex]);
+      let quantityCellIndex = quantityIndex;
+      let rateCellIndex = rateIndex;
+      if (cells.length !== header.length) {
+        // PDF.js omits empty cells. When the description wraps onto its own
+        // line, the item row can contain every table value except that one
+        // descriptive cell: "# | HSN/SAC | Qty | Rate | Amount".
+        const isSingleWrappedDescription = supportsWrappedDescription &&
+          cells.length === header.length - 1 &&
+          /^\d{1,4}$/.test(cells[0] ?? "");
+        if (!isSingleWrappedDescription) continue;
+        if (descriptionIndex < quantityIndex) quantityCellIndex -= 1;
+        if (descriptionIndex < rateIndex) rateCellIndex -= 1;
+      }
+
+      if (cells.length <= Math.max(quantityCellIndex, rateCellIndex)) continue;
+      const quantity = parseFallbackFinancialNumber("quantity", cells[quantityCellIndex]);
+      const unitRate = parseFallbackFinancialNumber("unitRate", cells[rateCellIndex]);
       if (quantity !== null && unitRate !== null) {
         candidateRows.push({ quantity, unitRate });
       }

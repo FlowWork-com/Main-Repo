@@ -431,15 +431,19 @@ export function createInvoiceExtractionProxyHandler(
       // financial value uncertain, promote only those fields to full Clairic.
       // Full Clairic keeps the existing direct Llama path for truncated responses:
       // repeating the same model after truncation is an avoidable extra request.
-      const shouldAttemptClairicRecovery = missingFinancialFields.length > 0 && (
+      // A truncated primary response already proves that the model could not
+      // complete its answer. Avoid paying for another Clairic call before the
+      // targeted numeric recovery; preserve Clairic promotion for complete but
+      // uncertain Flash answers.
+      const shouldAttemptClairicRecovery = missingFinancialFields.length > 0 && !isTruncated && (
         isFlashPrimary
           ? hasVisualEvidence || hasPrintedFinancialLabels || input.text.trim().length > 0
-          : !isTruncated && hasPrintedFinancialLabels
+          : hasPrintedFinancialLabels
       );
       const recoveryModelId = isFlashPrimary ? CLAIRIC_MODEL_ID : primaryClairicModelId;
       const recoveryModelName = recoveryModelId === CLAIRIC_FLASH_MODEL_ID ? "clairic-flash" : "clairic";
       const recoveryStrategy =
-        isTruncated && missingFinancialFields.length > 0 && !isFlashPrimary
+        isTruncated && missingFinancialFields.length > 0
           ? "direct_targeted_fallback"
           : shouldAttemptClairicRecovery
             ? isFlashPrimary ? "flash_then_clairic_targeted" : "clairic_targeted_recovery"

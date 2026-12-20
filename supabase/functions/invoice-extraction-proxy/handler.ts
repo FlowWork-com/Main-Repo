@@ -664,7 +664,7 @@ function parseUniqueLabeledFinancialNumber(
   const linePattern = new RegExp("^\\s*(?:" + labelPattern + ")\\s*(?::|=|\\s)\\s*(.*?)\\s*$", "i");
   const matches: number[] = [];
 
-  for (const line of text.split(/\\r?\\n/)) {
+  for (const line of text.split(/\r?\n/)) {
     const match = line.match(linePattern);
     if (!match?.[1]) continue;
     const parsed = parseFallbackFinancialNumber(field, match[1]);
@@ -677,12 +677,12 @@ function parseUniqueLabeledFinancialNumber(
 
 function splitInvoiceTableCells(line: string): string[] | null {
   if (line.includes("|")) return line.split("|").map((cell) => cell.trim());
-  if (line.includes("\\t")) return line.split("\\t").map((cell) => cell.trim());
+  if (line.includes("\t")) return line.split("\t").map((cell) => cell.trim());
   return null;
 }
 
 function recoverSingleRowQuantityAndRate(text: string): TextFinancialRecovery {
-  const lines = text.split(/\\r?\\n/);
+  const lines = text.split(/\r?\n/);
   const candidateRows: Array<{ quantity: number; unitRate: number }> = [];
   let matchingHeaderCount = 0;
 
@@ -692,7 +692,7 @@ function recoverSingleRowQuantityAndRate(text: string): TextFinancialRecovery {
 
     const quantityIndex = header.findIndex((cell) => /^(?:qty|quantity)$/i.test(cell));
     const rateIndex = header.findIndex((cell) =>
-      /^(?:unit\\s*rate|unit\\s*price|rate\\s+per\\s+unit|price\\s+per\\s+unit)$/i.test(cell)
+      /^(?:unit\s*rate|unit\s*price|rate\s+per\s+unit|price\s+per\s+unit)$/i.test(cell)
     );
     if (quantityIndex < 0 || rateIndex < 0) continue;
     matchingHeaderCount += 1;

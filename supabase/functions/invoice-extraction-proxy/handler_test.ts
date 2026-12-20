@@ -403,21 +403,25 @@ Deno.test("promotes borderline Flash p_null scores for critical financial values
   assertStringIncludes(calls[1]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
 });
 
-Deno.test("recovers labeled critical financial values from selectable text before Llama fallback", async () => {
+Deno.test("recovers a wrapped-description table row and adjacent tax summary from selectable PDF text", async () => {
   const textRichInput = {
     ...simpleInput,
     text: [
       "Invoice # 123",
       "Vendor: Synthetic Supply",
-      "Description: Office stationery",
       "Date: 2026-11-01",
       "Currency: INR",
-      "Routine office supply purchase. ".repeat(14),
-      "Qty  Unit Rate  Line Total",
-      "3  ₹400.00  ₹1,200.00",
-      "Taxable Value: ₹1,000.00",
-      "GST Amount: ₹200.00",
-      "Grand Total: ₹1,200.00",
+      "ITEM DETAILS",
+      "#    Description of Goods / Services                      HSN/SAC       Qty            Unit Rate            Amount",
+      "       Business-grade 24-port",
+      "  1                                                               8517          5 Nos.        INR 8,400.00         INR 40,000.00",
+      "       managed network switches",
+      "TAX SUMMARY",
+      "Taxable value          INR 40,000.00                                       Indian Rupees Forty-Seven Thousand Two Hundred",
+      "CGST @ 9%                INR 3,600.00",
+      "SGST @ 9%                INR 3,600.00",
+      "Total tax                INR 7,200.00",
+      "Grand total       INR 47,200.00",
     ].join("\n"),
   };
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];

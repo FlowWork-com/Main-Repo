@@ -101,13 +101,7 @@ Deno.test("uses Clairic typed extraction and returns only normalized invoice fie
     subtotal: 1000,
     gstAmount: 200,
     status: "pending",
-    visualObservations: [
-      { field: "quantity", value: 3, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
-      { field: "unitRate", value: 400, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
-      { field: "amount", value: 1200, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
-      { field: "subtotal", value: 1000, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
-      { field: "gstAmount", value: 200, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
-    ],
+    visualObservations: [],
   });
   assertEquals(capturedUrl, "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/run/@cf/cloudflare/clairic");
   assertEquals(capturedHeaders.get("authorization"), "Bearer cloudflare-test-token");

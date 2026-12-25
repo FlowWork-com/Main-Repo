@@ -444,9 +444,10 @@ export function createInvoiceExtractionProxyHandler(
       const result = isRecord(envelope) && isRecord(envelope["result"]) ? envelope["result"] : {};
       const usage = isRecord(result["usage"]) ? result["usage"] : {};
       const finalExtracted: Record<string, unknown> = { ...extracted };
-      const visualObservations = Array.isArray(finalExtracted["visualObservations"])
+      const visualObservations = input.images.length > 0 && Array.isArray(finalExtracted["visualObservations"])
         ? finalExtracted["visualObservations"].filter(isRecord)
         : [];
+      finalExtracted["visualObservations"] = visualObservations;
       const visualFieldMap: Record<string, CriticalFinancialField> = {
         quantity: "quantity",
         unitRate: "unitRate",

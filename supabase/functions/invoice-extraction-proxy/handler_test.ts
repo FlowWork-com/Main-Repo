@@ -124,8 +124,9 @@ Deno.test("prefers a high-confidence rendered-page total while preserving the vi
   const fetcher: typeof fetch = async (_inputValue, init) => {
     const body = JSON.parse(String(init?.body));
     const envelope = clairicEnvelope(String(body.state));
-    envelope.result.answers.amount = scalarAnswer("number", 42700);
-    envelope.result.answers.visualAmount = scalarAnswer("number", 47200);
+    const answers = envelope.result.answers as Record<string, unknown>;
+    answers["amount"] = scalarAnswer("number", 42700);
+    answers["visualAmount"] = scalarAnswer("number", 47200);
     return Response.json(envelope);
   };
   const handler = createInvoiceExtractionProxyHandler(environment, fetcher);

@@ -73,6 +73,36 @@ const CLAIRIC_FIELDS = {
     decimals: 2,
     instructions: "Total tax, GST, VAT, or sales tax amount explicitly printed on the invoice. Do not calculate it or return a tax rate.",
   },
+  visualQuantity: {
+    type: "number",
+    source_only: true,
+    decimals: 6,
+    instructions: "VISUAL-ONLY: read the printed quantity from the rendered invoice page image pixels. Ignore the selectable text in state. Return null if no image clearly shows this value; never derive it.",
+  },
+  visualUnitRate: {
+    type: "number",
+    source_only: true,
+    decimals: 2,
+    instructions: "VISUAL-ONLY: read the printed unit rate from the rendered invoice page image pixels. Ignore the selectable text in state. Return null if no image clearly shows this value; never derive it.",
+  },
+  visualAmount: {
+    type: "number",
+    source_only: true,
+    decimals: 2,
+    instructions: "VISUAL-ONLY: read the printed Grand Total or Invoice Total from the rendered invoice page image pixels. Ignore the selectable text in state, including any hidden or conflicting PDF text. Do not use Balance Due or calculate a total. Return null if the visible page does not clearly show the total.",
+  },
+  visualSubtotal: {
+    type: "number",
+    source_only: true,
+    decimals: 2,
+    instructions: "VISUAL-ONLY: read the printed Subtotal or Taxable Value from the rendered invoice page image pixels. Ignore the selectable text in state. Never calculate it; return null if unreadable.",
+  },
+  visualGstAmount: {
+    type: "number",
+    source_only: true,
+    decimals: 2,
+    instructions: "VISUAL-ONLY: read the printed total tax amount from the rendered invoice page image pixels. Preserve the printed generic tax label; do not infer that it is GST. Ignore the selectable text in state and never calculate the amount.",
+  },
   status: {
     type: "enum",
     enum: ["pending", "approved", "paid"],
@@ -414,6 +444,30 @@ export function createInvoiceExtractionProxyHandler(
       const result = isRecord(envelope) && isRecord(envelope["result"]) ? envelope["result"] : {};
       const usage = isRecord(result["usage"]) ? result["usage"] : {};
       const finalExtracted: Record<string, unknown> = { ...extracted };
+      const visualObservations = Array.isArray(finalExtracted["visualObservations"])
+        ? finalExtracted["visualObservations"].filter(isRecord)
+        : [];
+      const visualFieldMap: Record<string, CriticalFinancialField> = {
+        quantity: "quantity",
+        unitRate: "unitRate",
+        amount: "amount",
+        subtotal: "subtotal",
+        gstAmount: "gstAmount",
+      };
+      // When a high-confidence image-only reading exists, use the rendered page as
+      // the canonical value. The original selectable-text reading is retained in
+      // the separate source-evidence event by the FlowWork caller.
+      if (input.images.length > 0) {
+        for (const observation of visualObservations) {
+          const field = typeof observation["field"] === "string"
+            ? visualFieldMap[observation["field"]]
+            : undefined;
+          const value = observation["value"];
+          if (field && typeof value === "number" && Number.isFinite(value)) {
+            finalExtracted[field] = value;
+          }
+        }
+      }
       let missingFinancialFields = missingCriticalFinancialFields(finalExtracted);
       const textRecoveryAttempted = input.text.trim().length > 0 && missingFinancialFields.length > 0;
       const textRecoveredFinancialFields: CriticalFinancialField[] = [];
@@ -570,6 +624,7 @@ export function createInvoiceExtractionProxyHandler(
           textChars: input.text.length,
           imageCount: input.images.length,
           fallbackUsed: fallbackRecoveryUsed,
+          visualObservationFields: visualObservations.map((observation) => observation["field"]),
         }));
       } catch { /* safe metrics must never interrupt extraction */ }
       return json(finalExtracted, 200);
@@ -605,6 +660,32 @@ function parseClairicResponse(
     subtotal: readClairicNumber(answers["subtotal"], maxFinancialNullProbability, requireFinancialNullProbability),
     gstAmount: readClairicNumber(answers["gstAmount"], maxFinancialNullProbability, requireFinancialNullProbability),
     status: readClairicStatus(answers["status"]),
+    visualObservations: [
+      ["quantity", "visualQuantity"],
+      ["unitRate", "visualUnitRate"],
+      ["amount", "visualAmount"],
+      ["subtotal", "visualSubtotal"],
+      ["gstAmount", "visualGstAmount"],
+    ].flatMap(([field, answerKey]) => {
+      const answer = answers[answerKey];
+      if (!isRecord(answer) ||
+          answer["valid"] === false ||
+          answer["complete"] === false ||
+          typeof answer["p_null"] !== "number" ||
+          answer["p_null"] > 0.2 ||
+          typeof answer["value"] !== "number" ||
+          !Number.isFinite(answer["value"])) {
+        return [];
+      }
+      return [{
+        field,
+        value: answer["value"],
+        confidence: typeof answer["confidence"] === "number" ? answer["confidence"] : null,
+        pNull: answer["p_null"],
+        pageNumber: null,
+        source: "rendered_page_image",
+      }];
+    }),
   };
 }
 

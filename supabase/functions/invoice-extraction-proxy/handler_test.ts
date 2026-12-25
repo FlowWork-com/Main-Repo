@@ -46,6 +46,11 @@ function clairicEnvelope(state: string) {
         currency: textAnswer("INR", state),
         subtotal: scalarAnswer("number", 1000),
         gstAmount: scalarAnswer("number", 200),
+        visualQuantity: scalarAnswer("number", 3),
+        visualUnitRate: scalarAnswer("number", 400),
+        visualAmount: scalarAnswer("number", 1200),
+        visualSubtotal: scalarAnswer("number", 1000),
+        visualGstAmount: scalarAnswer("number", 200),
         status: scalarAnswer("enum", "pending"),
       },
       usage: { passes: 6 },
@@ -96,6 +101,13 @@ Deno.test("uses Clairic typed extraction and returns only normalized invoice fie
     subtotal: 1000,
     gstAmount: 200,
     status: "pending",
+    visualObservations: [
+      { field: "quantity", value: 3, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
+      { field: "unitRate", value: 400, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
+      { field: "amount", value: 1200, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
+      { field: "subtotal", value: 1000, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
+      { field: "gstAmount", value: 200, confidence: 0.999, pNull: 0.001, pageNumber: null, source: "rendered_page_image" },
+    ],
   });
   assertEquals(capturedUrl, "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/run/@cf/cloudflare/clairic");
   assertEquals(capturedHeaders.get("authorization"), "Bearer cloudflare-test-token");
@@ -103,9 +115,60 @@ Deno.test("uses Clairic typed extraction and returns only normalized invoice fie
   assertEquals(capturedBody.images, input.images);
   const fields = capturedBody.fields as Record<string, Record<string, unknown>>;
   assertEquals(fields["amount"]?.["source_only"], true);
+  assertEquals(fields["visualAmount"]?.["source_only"], true);
+  assertStringIncludes(String(fields["visualAmount"]?.["instructions"]), "VISUAL-ONLY");
   assertEquals(fields["date"]?.["source_only"], true);
   assertEquals((fields["status"]?.["enum"] as string[]).join(","), "pending,approved,paid");
   assertEquals(logs.length, 0);
+});
+
+Deno.test("prefers a high-confidence rendered-page total while preserving the visual observation", async () => {
+  const visualInput = {
+    ...input,
+    text: "Invoice # 123\\nSubtotal INR 40,000.00\\nGrand Total INR 42,700.00",
+  };
+  const fetcher: typeof fetch = async (_inputValue, init) => {
+    const body = JSON.parse(String(init?.body));
+    const envelope = clairicEnvelope(String(body.state));
+    envelope.result.answers.amount = scalarAnswer("number", 42700);
+    envelope.result.answers.visualAmount = scalarAnswer("number", 47200);
+    return Response.json(envelope);
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(visualInput),
+  }));
+
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(result.amount, 47200);
+  assertEquals(result.visualObservations.find((item: Record<string, unknown>) => item.field === "amount"), {
+    field: "amount",
+    value: 47200,
+    confidence: 0.999,
+    pNull: 0.001,
+    pageNumber: null,
+    source: "rendered_page_image",
+  });
+});
+
+Deno.test("does not create visual observations without supplied page images", async () => {
+  const textOnlyInput = { ...input, images: [] };
+  const fetcher: typeof fetch = async (_inputValue, init) => {
+    const body = JSON.parse(String(init?.body));
+    const envelope = clairicEnvelope(String(body.state));
+    return Response.json(envelope);
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(textOnlyInput),
+  }));
+  assertEquals(response.status, 200);
+  assertEquals((await response.json()).visualObservations, []);
 });
 
 Deno.test("falls back to Llama 4 Scout only when the Clairic model is unavailable", async () => {

@@ -119,7 +119,7 @@ Deno.test("uses Clairic typed extraction and returns only normalized invoice fie
 Deno.test("prefers a high-confidence rendered-page total while preserving the visual observation", async () => {
   const visualInput = {
     ...input,
-    text: "Invoice # 123\\nSubtotal INR 40,000.00\\nGrand Total INR 42,700.00",
+    text: "Invoice # 123\nSubtotal INR 40,000.00\nGrand Total INR 42,700.00",
   };
   const fetcher: typeof fetch = async (_inputValue, init) => {
     const body = JSON.parse(String(init?.body));

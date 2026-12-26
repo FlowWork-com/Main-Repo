@@ -585,30 +585,36 @@ export function createInvoiceExtractionProxyHandler(
             } else {
               for (const definition of missingVisualDefinitions) {
                 const answer = visualRecoveryAnswers[definition.answerKey];
-                let fieldOutcome = "accepted";
                 if (!isRecord(answer)) {
-                  fieldOutcome = "answer_missing_or_not_object";
-                } else if (answer["valid"] === false) {
-                  fieldOutcome = "answer_invalid";
-                } else if (answer["complete"] === false) {
-                  fieldOutcome = "answer_incomplete";
-                } else if (typeof answer["p_null"] !== "number" ||
+                  visualRecoveryFieldDiagnostics[definition.field] = "answer_missing_or_not_object";
+                  continue;
+                }
+                if (answer["valid"] === false) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "answer_invalid";
+                  continue;
+                }
+                if (answer["complete"] === false) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "answer_incomplete";
+                  continue;
+                }
+                if (typeof answer["p_null"] !== "number" ||
                     !Number.isFinite(answer["p_null"]) ||
                     answer["p_null"] < 0 ||
                     answer["p_null"] > 1) {
-                  fieldOutcome = "p_null_missing_or_invalid";
-                } else {
-                  visualRecoveryFieldPNull[definition.field] =
-                    Math.round(answer["p_null"] * 10_000) / 10_000;
-                  if (answer["p_null"] > 0.2) {
-                    fieldOutcome = "confidence_rejected";
-                  } else if (typeof answer["value"] !== "number" ||
-                      !Number.isFinite(answer["value"])) {
-                    fieldOutcome = "value_missing_or_non_numeric";
-                  }
+                  visualRecoveryFieldDiagnostics[definition.field] = "p_null_missing_or_invalid";
+                  continue;
                 }
-                visualRecoveryFieldDiagnostics[definition.field] = fieldOutcome;
-                if (fieldOutcome !== "accepted") continue;
+                visualRecoveryFieldPNull[definition.field] =
+                  Math.round(answer["p_null"] * 10_000) / 10_000;
+                if (answer["p_null"] > 0.2) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "confidence_rejected";
+                  continue;
+                }
+                if (typeof answer["value"] !== "number" || !Number.isFinite(answer["value"])) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "value_missing_or_non_numeric";
+                  continue;
+                }
+                visualRecoveryFieldDiagnostics[definition.field] = "accepted";
                 visualObservations.push({
                   field: definition.field,
                   value: answer["value"],

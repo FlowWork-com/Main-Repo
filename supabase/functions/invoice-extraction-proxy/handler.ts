@@ -136,10 +136,31 @@ type InvoiceModelSelection = {
 };
 
 /**
- * Route clean, single-document invoices to Flash. Route weak-evidence scans,
- * multi-page inputs, long documents and commercial/tax edge cases to full Clairic.
- * This is deterministic and uses only source text/image count, never model output.
+ * Detect a printed arithmetic contradiction only when each amount is uniquely
+ * identified by an explicit source label. This is a routing signal, not a
+ * declaration that the invoice is wrong: discounts, fees or adjustments may
+ * explain the difference and still require a more capable review.
  */
+function hasPrintedFinancialArithmeticMismatch(text: string): boolean {
+  const subtotal = parseUniqueLabeledFinancialNumber(
+    text,
+    "subtotal",
+    "(?:(?:taxable\\s+(?:value|amount))|(?:taxable\\s+)?sub\\s*total)",
+  );
+  const tax = parseUniqueLabeledFinancialNumber(
+    text,
+    "gstAmount",
+    "(?:(?:total\\s+)?(?:gst|vat|tax|sales\\s+tax)(?:\\s*\\([^)]*\\)|\\s*@\\s*\\d+(?:\\.\\d+)?\\s*%)?(?:\\s+(?:amount|value|total))?)",
+  );
+  const total = parseUniqueLabeledFinancialNumber(
+    text,
+    "amount",
+    "(?:grand\\s+total|invoice\\s+total|total\\s+(?:amount|payable|due)|total)",
+  );
+  if (subtotal === null || tax === null || total === null) return false;
+  return Math.abs(subtotal + tax - total) > 0.01;
+}
+
 function selectInvoiceModel(
   input: Pick<ExtractInput, "text" | "images">,
 ): InvoiceModelSelection {
@@ -150,6 +171,9 @@ function selectInvoiceModel(
   if (input.images.length > 1) complexitySignals.push("multiple_visual_pages");
   if (text.length > 5_000) complexitySignals.push("long_document_text");
   if (input.images.length > 0 && text.length < 250) complexitySignals.push("weak_selectable_text");
+  if (hasPrintedFinancialArithmeticMismatch(text)) {
+    complexitySignals.push("printed_financial_arithmetic_mismatch");
+  }
   const tabularRows = text.split(/\r?\n/).filter((line) => {
     const cells = line.split(/\t+|\s{2,}/).map((cell) => cell.trim()).filter(Boolean);
     const numericCells = cells.filter((cell) => /^(?:[₹$€£]\s*)?[+-]?\d[\d,]*(?:\.\d{1,2})?$/.test(cell)).length;
@@ -444,9 +468,126 @@ export function createInvoiceExtractionProxyHandler(
       const result = isRecord(envelope) && isRecord(envelope["result"]) ? envelope["result"] : {};
       const usage = isRecord(result["usage"]) ? result["usage"] : {};
       const finalExtracted: Record<string, unknown> = { ...extracted };
-      const visualObservations = input.images.length > 0 && Array.isArray(finalExtracted["visualObservations"])
-        ? finalExtracted["visualObservations"].filter(isRecord)
-        : [];
+      const visualObservations: Record<string, unknown>[] =
+        input.images.length > 0 && Array.isArray(finalExtracted["visualObservations"])
+          ? finalExtracted["visualObservations"].filter(isRecord)
+          : [];
+      finalExtracted["visualObservations"] = visualObservations;
+      const visualFieldDefinitions = [
+        { field: "quantity", answerKey: "visualQuantity" },
+        { field: "unitRate", answerKey: "visualUnitRate" },
+        { field: "amount", answerKey: "visualAmount" },
+        { field: "subtotal", answerKey: "visualSubtotal" },
+        { field: "gstAmount", answerKey: "visualGstAmount" },
+      ] as const;
+      const existingVisualFields = new Set(
+        visualObservations
+          .map((observation) => observation["field"])
+          .filter((field): field is string => typeof field === "string"),
+      );
+      const missingVisualDefinitions = visualFieldDefinitions.filter(
+        (definition) => !existingVisualFields.has(definition.field),
+      );
+      const visualRecoveryFields = missingVisualDefinitions.map((definition) => definition.field);
+      const shouldAttemptVisualRecovery = input.images.length > 0 &&
+        missingVisualDefinitions.length > 0 &&
+        (
+          modelSelection.reason.includes("printed_financial_arithmetic_mismatch") ||
+          input.text.trim().length < 100 ||
+          result["truncated"] === true
+        );
+      let visualRecoveryAttempted = false;
+      let visualRecoveryDurationMs = 0;
+      let visualRecoveryReturnedFields: string[] = [];
+      if (shouldAttemptVisualRecovery) {
+        visualRecoveryAttempted = true;
+        const visualRecoveryStartedAt = performance.now();
+        const visualRecoveryController = new AbortController();
+        const visualRecoveryTimeout = setTimeout(
+          () => visualRecoveryController.abort(),
+          REQUEST_TIMEOUT_MS,
+        );
+        try {
+          const visualOnlyFields = Object.fromEntries(
+            missingVisualDefinitions.map((definition) => [
+              definition.answerKey,
+              CLAIRIC_FIELDS[definition.answerKey],
+            ]),
+          );
+          const visualOnlyState = [
+            "VISUAL-ONLY RECOVERY PASS.",
+            "Inspect only the rendered page image pixels supplied with this request.",
+            "Ignore selectable PDF text, hidden text layers, prior model answers and all text extracted by other systems.",
+            "Read only the printed financial values represented by the requested visual fields.",
+            "Never calculate, derive, reconcile, or infer a value from another field.",
+            "Return null for every absent, ambiguous, obscured or unreadable value.",
+          ].join("\n");
+          const visualRecoveryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + CLAIRIC_MODEL_ID;
+          const visualRecoveryResponse = await fetcher(visualRecoveryEndpoint, {
+            method: "POST",
+            redirect: "error",
+            cache: "no-store",
+            headers: {
+              authorization: "Bearer " + apiKey,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              model: "clairic",
+              state: visualOnlyState,
+              images: input.images,
+              fields: visualOnlyFields,
+            }),
+            signal: visualRecoveryController.signal,
+          });
+          if (visualRecoveryResponse.ok) {
+            const visualRecoveryEnvelope = await readBoundedJson(
+              visualRecoveryResponse,
+              MAX_RESPONSE_BYTES,
+            );
+            const visualRecoveryResult = isRecord(visualRecoveryEnvelope) &&
+              isRecord(visualRecoveryEnvelope["result"])
+              ? visualRecoveryEnvelope["result"]
+              : null;
+            const visualRecoveryAnswers = visualRecoveryResult &&
+              isRecord(visualRecoveryResult["answers"])
+              ? visualRecoveryResult["answers"]
+              : null;
+            if (visualRecoveryAnswers) {
+              for (const definition of missingVisualDefinitions) {
+                const answer = visualRecoveryAnswers[definition.answerKey];
+                if (!isRecord(answer) ||
+                    answer["valid"] === false ||
+                    answer["complete"] === false ||
+                    typeof answer["p_null"] !== "number" ||
+                    answer["p_null"] > 0.2 ||
+                    typeof answer["value"] !== "number" ||
+                    !Number.isFinite(answer["value"])) {
+                  continue;
+                }
+                visualObservations.push({
+                  field: definition.field,
+                  value: answer["value"],
+                  confidence: typeof answer["confidence"] === "number"
+                    ? answer["confidence"]
+                    : null,
+                  pNull: answer["p_null"],
+                  pageNumber: null,
+                  source: "rendered_page_image",
+                });
+                visualRecoveryReturnedFields.push(definition.field);
+              }
+            }
+          }
+        } catch {
+          // A failed visual-only recovery must not discard the validated primary extraction.
+        } finally {
+          clearTimeout(visualRecoveryTimeout);
+          visualRecoveryDurationMs = Math.max(
+            0,
+            Math.round((performance.now() - visualRecoveryStartedAt) * 10) / 10,
+          );
+        }
+      }
       finalExtracted["visualObservations"] = visualObservations;
       const visualFieldMap: Record<string, CriticalFinancialField> = {
         quantity: "quantity",
@@ -626,6 +767,10 @@ export function createInvoiceExtractionProxyHandler(
           imageCount: input.images.length,
           fallbackUsed: fallbackRecoveryUsed,
           visualObservationFields: visualObservations.map((observation) => observation["field"]),
+          visualRecoveryAttempted,
+          visualRecoveryFields,
+          visualRecoveryReturnedFields,
+          visualRecoveryDurationMs,
         }));
       } catch { /* safe metrics must never interrupt extraction */ }
       return json(finalExtracted, 200);

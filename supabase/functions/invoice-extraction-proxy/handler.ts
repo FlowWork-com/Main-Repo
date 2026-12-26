@@ -620,7 +620,6 @@ export function createInvoiceExtractionProxyHandler(
       let visualAmountRetryDurationMs = 0;
       let visualAmountRetryOutcome = "not_attempted";
       let visualAmountRetryTruncated: boolean | null = null;
-      let visualAmountRetryPasses: number | null = null;
       let visualAmountRetryErrorName: string | null = null;
       const visualRecoveryReturnedFields: string[] = [];
       if (shouldAttemptVisualRecovery) {
@@ -1105,7 +1104,6 @@ export function createInvoiceExtractionProxyHandler(
           visualAmountRetryDurationMs,
           visualAmountRetryOutcome,
           visualAmountRetryTruncated,
-          visualAmountRetryPasses,
           visualAmountRetryErrorName,
           visualRecoveryErrorName,
         });

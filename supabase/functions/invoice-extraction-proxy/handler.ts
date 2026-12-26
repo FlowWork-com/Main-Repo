@@ -381,6 +381,32 @@ export function createInvoiceExtractionProxyHandler(
     const modelSelection = selectInvoiceModel(input);
     const primaryClairicModelId = modelSelection.modelId;
     const primaryClairicModelName = modelSelection.modelName;
+    let primaryInferenceDurationMs = 0;
+    let financialRecoveryDurationMs = 0;
+    let visualRecoveryDurationMs = 0;
+    let visualAmountRetryDurationMs = 0;
+    let llamaFallbackDurationMs = 0;
+    let llamaFallbackUsed = false;
+    let primaryRequestStartedAt = 0;
+    const recordPrimaryInferenceDuration = () => {
+      if (primaryRequestStartedAt > 0) {
+        primaryInferenceDurationMs = Math.max(0, Math.round(performance.now() - primaryRequestStartedAt));
+      }
+    };
+    const safeDurationHeader = (durationMs: number) =>
+      String(Math.min(60_000, Math.max(0, Math.round(durationMs))));
+    const diagnosticHeaders = (proxyDurationMs: number, fallbackUsed: boolean) => ({
+      "x-flowwork-ocr-provider": PROVIDER,
+      "x-flowwork-ocr-primary-model": primaryClairicModelName,
+      "x-flowwork-ocr-model-route": modelSelection.route,
+      "x-flowwork-ocr-proxy-duration-ms": String(proxyDurationMs),
+      "x-flowwork-ocr-llama-fallback-used": fallbackUsed ? "true" : "false",
+      "x-flowwork-ocr-primary-duration-ms": safeDurationHeader(primaryInferenceDurationMs),
+      "x-flowwork-ocr-financial-recovery-duration-ms": safeDurationHeader(financialRecoveryDurationMs),
+      "x-flowwork-ocr-visual-recovery-duration-ms": safeDurationHeader(visualRecoveryDurationMs),
+      "x-flowwork-ocr-visual-amount-retry-duration-ms": safeDurationHeader(visualAmountRetryDurationMs),
+      "x-flowwork-ocr-llama-fallback-duration-ms": safeDurationHeader(llamaFallbackDurationMs),
+    });
 
     stage = "provider_request";
     const state = [
@@ -481,6 +507,8 @@ export function createInvoiceExtractionProxyHandler(
         }
         if (!isRecord(extracted)) return fail(502, "PROVIDER_INVALID_MODEL_SHAPE");
 
+        llamaFallbackDurationMs = Math.max(0, Math.round(performance.now() - fallbackStartedAt));
+        if (!requestedFields) llamaFallbackUsed = true;
         try {
           console.warn("[invoice-proxy] " + JSON.stringify({
             event: "invoice_extraction_fallback_completed",
@@ -493,12 +521,13 @@ export function createInvoiceExtractionProxyHandler(
               ? requestedFields.filter((field) => parseFallbackFinancialNumber(field, extracted[field]) !== null)
               : null,
             clairicDurationMs: Math.max(0, Math.round((fallbackStartedAt - startedAt) * 10) / 10),
-            fallbackDurationMs: Math.max(0, Math.round((performance.now() - fallbackStartedAt) * 10) / 10),
+            fallbackDurationMs: llamaFallbackDurationMs,
             textChars: input.text.length,
             imageCount: input.images.length,
           }));
         } catch { /* safe metrics must never interrupt extraction */ }
-        return json(extracted, 200);
+        const proxyDurationMs = Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10);
+        return json(extracted, 200, diagnosticHeaders(proxyDurationMs, llamaFallbackUsed));
       } finally {
         clearTimeout(fallbackTimeout);
       }
@@ -506,6 +535,7 @@ export function createInvoiceExtractionProxyHandler(
 
     try {
       let response: Response;
+      primaryRequestStartedAt = performance.now();
       try {
         response = await fetcher(endpoint, {
           method: "POST",
@@ -533,6 +563,7 @@ export function createInvoiceExtractionProxyHandler(
       httpStatus = response.status;
       stage = "provider_response";
       if (!response.ok) {
+        recordPrimaryInferenceDuration();
         if (response.status === 429) return fail(429, "PROVIDER_RATE_LIMITED");
         if (response.status === 401 || response.status === 403) return fail(502, "PROVIDER_UNAUTHORIZED");
         if (CLAIRIC_FALLBACK_STATUSES.has(response.status)) {
@@ -547,6 +578,7 @@ export function createInvoiceExtractionProxyHandler(
       try {
         envelope = await readBoundedJson(response, MAX_RESPONSE_BYTES);
       } catch {
+        recordPrimaryInferenceDuration();
         clearTimeout(timeout);
         httpStatus = undefined;
         return await fallbackToLlama("clairic_invalid_response");
@@ -556,6 +588,7 @@ export function createInvoiceExtractionProxyHandler(
         primaryClairicModelId === CLAIRIC_FLASH_MODEL_ID ? 0.2 : 0.5,
         primaryClairicModelId === CLAIRIC_FLASH_MODEL_ID,
       );
+      recordPrimaryInferenceDuration();
       if (!extracted) {
         clearTimeout(timeout);
         httpStatus = undefined;
@@ -596,7 +629,6 @@ export function createInvoiceExtractionProxyHandler(
         !shouldUseVisualAmountVisionRetry &&
         input.text.trim().length < 40;
       let visualRecoveryAttempted = false;
-      let visualRecoveryDurationMs = 0;
       let visualRecoveryHttpStatus: number | null = null;
       let visualRecoveryOutcome = shouldAttemptVisualRecovery
         ? "not_started"
@@ -617,7 +649,6 @@ export function createInvoiceExtractionProxyHandler(
       let visualAmountRetryAttempted = false;
       let visualAmountRetryModel: string | null = null;
       let visualAmountRetryHttpStatus: number | null = null;
-      let visualAmountRetryDurationMs = 0;
       let visualAmountRetryOutcome = "not_attempted";
       let visualAmountRetryTruncated: boolean | null = null;
       let visualAmountRetryErrorName: string | null = null;
@@ -1020,6 +1051,7 @@ export function createInvoiceExtractionProxyHandler(
         } finally {
           clearTimeout(recoveryTimeout);
           recoveryDurationMs = Math.max(0, Math.round((performance.now() - recoveryStartedAt) * 10) / 10);
+          financialRecoveryDurationMs = Math.max(0, Math.round(recoveryDurationMs));
         }
       }
 
@@ -1047,6 +1079,7 @@ export function createInvoiceExtractionProxyHandler(
                   recoveredFinancialFields.push(field);
                   fallbackRecoveredFinancialFields.push(field);
                   fallbackRecoveryUsed = true;
+                  llamaFallbackUsed = true;
                 }
               }
             }
@@ -1066,6 +1099,9 @@ export function createInvoiceExtractionProxyHandler(
           modelSelectionReason: modelSelection.reason,
           recoveryModel: recoveryAttempted ? recoveryModelId : null,
           durationMs: proxyDurationMs,
+          primaryInferenceDurationMs,
+          financialRecoveryDurationMs,
+          llamaFallbackDurationMs,
           passes: typeof usage["passes"] === "number" ? usage["passes"] : null,
           truncated: result["truncated"] === true,
           nullFieldCount: Object.values(finalExtracted).filter((field) => field === null).length,
@@ -1109,13 +1145,7 @@ export function createInvoiceExtractionProxyHandler(
           visualRecoveryErrorName,
         });
       } catch { /* safe metrics must never interrupt extraction */ }
-      return json(finalExtracted, 200, {
-        "x-flowwork-ocr-provider": PROVIDER,
-        "x-flowwork-ocr-primary-model": primaryClairicModelName,
-        "x-flowwork-ocr-model-route": modelSelection.route,
-        "x-flowwork-ocr-proxy-duration-ms": String(proxyDurationMs),
-        "x-flowwork-ocr-llama-fallback-used": fallbackRecoveryUsed ? "true" : "false",
-      });
+      return json(finalExtracted, 200, diagnosticHeaders(proxyDurationMs, llamaFallbackUsed));
     } finally {
       clearTimeout(timeout);
     }

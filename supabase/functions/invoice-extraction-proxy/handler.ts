@@ -589,7 +589,7 @@ export function createInvoiceExtractionProxyHandler(
       const shouldUseVisualAmountVisionRetry = input.images.length > 0 &&
         modelSelection.reason.includes("printed_financial_arithmetic_mismatch") &&
         missingVisualDefinitions.some((definition) => definition.field === "amount");
-      // A total contradiction gets one focused text-valued visual extraction.
+      // A total contradiction gets one focused image-only visual transcription.
       // Avoid spending a broad multi-field visual pass before that same total retry.
       const shouldAttemptVisualRecovery = input.images.length > 0 &&
         missingVisualDefinitions.length > 0 &&
@@ -796,7 +796,7 @@ export function createInvoiceExtractionProxyHandler(
             "Preserve the printed currency symbol or code, digit grouping and decimal places.",
             "Return exactly one JSON object with only the key visualAmount and its exact printed monetary value as a string, for example ₹47,200.00.",
             "Return visualAmount as null when the total is absent, ambiguous, obscured or unreadable. Never return multiple candidates or explanatory prose.",
-          ].join("\\n");
+          ].join("\n");
           const retryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/v1/chat/completions";
           const retryResponse = await fetcher(retryEndpoint, {
             method: "POST",

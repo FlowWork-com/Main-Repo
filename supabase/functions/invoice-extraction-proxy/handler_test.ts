@@ -480,6 +480,141 @@ Deno.test("routes printed subtotal-plus-tax contradictions to full Clairic and r
   );
 });
 
+Deno.test("accepts the documented top-level Clairic answers shape during visual recovery", async () => {
+  const conflictInput = {
+    ...input,
+    text: [
+      "Invoice # 204",
+      "Subtotal INR 40,000.00",
+      "GST (18%) INR 7,200.00",
+      "Grand Total INR 42,700.00",
+      "Notes: Standard commercial invoice; delivery and service terms are agreed separately. ".repeat(6),
+    ].join("\n"),
+  };
+  const calls: string[] = [];
+  const telemetry: Record<string, unknown>[] = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    calls.push(String(inputValue));
+    const body = JSON.parse(String(init?.body));
+    if (calls.length === 1) {
+      const envelope = clairicEnvelope(String(body.state));
+      const answers = envelope.result.answers as Record<string, unknown>;
+      answers["amount"] = scalarAnswer("number", 42700);
+      answers["subtotal"] = scalarAnswer("number", 40000);
+      answers["gstAmount"] = scalarAnswer("number", 7200);
+      answers["visualQuantity"] = scalarAnswer("number", 5);
+      return Response.json(envelope);
+    }
+    return Response.json({
+      model: "clairic-27b",
+      truncated: false,
+      answers: {
+        visualUnitRate: scalarAnswer("number", 8000),
+        visualAmount: scalarAnswer("number", 47200),
+        visualSubtotal: scalarAnswer("number", 40000),
+        visualGstAmount: scalarAnswer("number", 7200),
+      },
+      usage: { passes: 1 },
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    undefined,
+    (event) => telemetry.push({ ...event }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-flowwork-invoice-proxy-token": token,
+    },
+    body: JSON.stringify(conflictInput),
+  }));
+
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(calls.length, 2);
+  assertEquals(result.visualObservations.find((item: Record<string, unknown>) => item.field === "amount")?.value, 47200);
+  const completion = telemetry.find((event) => event.event === "invoice_extraction_completed");
+  assertEquals(completion?.visualRecoveryOutcome, "accepted_fields");
+  assertEquals(completion?.visualRecoveryResponseKeys, ["answers", "model", "truncated", "usage"]);
+  assertEquals(completion?.visualRecoveryAnswerKeys, [
+    "visualAmount",
+    "visualGstAmount",
+    "visualSubtotal",
+    "visualUnitRate",
+  ]);
+  assertEquals(completion?.visualRecoveryReturnedFields, ["unitRate", "amount", "subtotal", "gstAmount"]);
+});
+
+Deno.test("records per-field visual recovery rejection reasons without logging extracted values", async () => {
+  const conflictInput = {
+    ...input,
+    text: [
+      "Invoice # 204",
+      "Subtotal INR 40,000.00",
+      "GST (18%) INR 7,200.00",
+      "Grand Total INR 42,700.00",
+      "Notes: Standard commercial invoice; delivery and service terms are agreed separately. ".repeat(6),
+    ].join("\n"),
+  };
+  const telemetry: Record<string, unknown>[] = [];
+  let calls = 0;
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    calls += 1;
+    const body = JSON.parse(String(init?.body));
+    if (calls === 1) {
+      const envelope = clairicEnvelope(String(body.state));
+      const answers = envelope.result.answers as Record<string, unknown>;
+      answers["amount"] = scalarAnswer("number", 42700);
+      answers["subtotal"] = scalarAnswer("number", 40000);
+      answers["gstAmount"] = scalarAnswer("number", 7200);
+      answers["visualQuantity"] = scalarAnswer("number", 5);
+      return Response.json(envelope);
+    }
+    return Response.json({
+      success: true,
+      result: {
+        truncated: true,
+        answers: {
+          visualUnitRate: { ...scalarAnswer("number", 8000), p_null: 0.35 },
+          visualAmount: { ...scalarAnswer("number", 47200), complete: false },
+          visualSubtotal: { ...scalarAnswer("number", 40000), valid: false },
+        },
+      },
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    undefined,
+    (event) => telemetry.push({ ...event }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-flowwork-invoice-proxy-token": token,
+    },
+    body: JSON.stringify(conflictInput),
+  }));
+
+  assertEquals(response.status, 200);
+  const completion = telemetry.find((event) => event.event === "invoice_extraction_completed");
+  assertEquals(completion?.visualRecoveryOutcome, "no_fields_accepted");
+  assertEquals(completion?.visualRecoveryHttpStatus, 200);
+  assertEquals(completion?.visualRecoveryTruncated, true);
+  assertEquals(completion?.visualRecoveryFieldDiagnostics, {
+    unitRate: "confidence_rejected",
+    amount: "answer_incomplete",
+    subtotal: "answer_invalid",
+    gstAmount: "answer_missing_or_not_object",
+  });
+  assertEquals(completion?.visualRecoveryFieldPNull, { unitRate: 0.35 });
+  assertEquals(Object.hasOwn(completion ?? {}, "visualRecoveryRawResponse"), false);
+});
+
 Deno.test("routes clear single-document invoices to Flash even with the legacy model configuration", async () => {
   let capturedUrl = "";
   let capturedBody: Record<string, unknown> = {};

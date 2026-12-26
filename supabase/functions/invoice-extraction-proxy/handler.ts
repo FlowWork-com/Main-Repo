@@ -216,6 +216,7 @@ export function createInvoiceExtractionProxyHandler(
   env: InvoiceProxyEnvironment,
   fetcher: typeof fetch = fetch,
   logger: (entry: SafeFailure) => void = (entry) => console.error("[invoice-proxy] " + JSON.stringify(entry)),
+  telemetry: (entry: Readonly<Record<string, unknown>>) => void = (entry) => console.info("[invoice-proxy] " + JSON.stringify(entry)),
 ) {
   return async (request: Request): Promise<Response> => {
     const diagnosticId = crypto.randomUUID();
@@ -497,6 +498,15 @@ export function createInvoiceExtractionProxyHandler(
         );
       let visualRecoveryAttempted = false;
       let visualRecoveryDurationMs = 0;
+      let visualRecoveryHttpStatus: number | null = null;
+      let visualRecoveryOutcome = shouldAttemptVisualRecovery ? "not_started" : "not_attempted";
+      let visualRecoveryResponseKeys: string[] = [];
+      let visualRecoveryResultKeys: string[] = [];
+      let visualRecoveryAnswerKeys: string[] = [];
+      let visualRecoveryTruncated: boolean | null = null;
+      let visualRecoveryErrorName: string | null = null;
+      const visualRecoveryFieldDiagnostics: Record<string, string> = {};
+      const visualRecoveryFieldPNull: Record<string, number> = {};
       const visualRecoveryReturnedFields: string[] = [];
       if (shouldAttemptVisualRecovery) {
         visualRecoveryAttempted = true;
@@ -538,31 +548,73 @@ export function createInvoiceExtractionProxyHandler(
             }),
             signal: visualRecoveryController.signal,
           });
-          if (visualRecoveryResponse.ok) {
+          visualRecoveryHttpStatus = visualRecoveryResponse.status;
+          if (!visualRecoveryResponse.ok) {
+            visualRecoveryOutcome = "provider_http_error";
+          } else {
             const visualRecoveryEnvelope = await readBoundedJson(
               visualRecoveryResponse,
               MAX_RESPONSE_BYTES,
             );
+            visualRecoveryResponseKeys = isRecord(visualRecoveryEnvelope)
+              ? Object.keys(visualRecoveryEnvelope).sort().slice(0, 20)
+              : [];
+            // REST responses wrap model output in result; the direct model
+            // contract exposes answers at the top level. Accept either shape.
             const visualRecoveryResult = isRecord(visualRecoveryEnvelope) &&
-              isRecord(visualRecoveryEnvelope["result"])
+                isRecord(visualRecoveryEnvelope["result"])
               ? visualRecoveryEnvelope["result"]
-              : null;
+              : isRecord(visualRecoveryEnvelope)
+                ? visualRecoveryEnvelope
+                : null;
+            visualRecoveryResultKeys = visualRecoveryResult
+              ? Object.keys(visualRecoveryResult).sort().slice(0, 20)
+              : [];
+            visualRecoveryTruncated = visualRecoveryResult?.["truncated"] === true;
             const visualRecoveryAnswers = visualRecoveryResult &&
-              isRecord(visualRecoveryResult["answers"])
+                isRecord(visualRecoveryResult["answers"])
               ? visualRecoveryResult["answers"]
               : null;
-            if (visualRecoveryAnswers) {
+            visualRecoveryAnswerKeys = visualRecoveryAnswers
+              ? Object.keys(visualRecoveryAnswers).sort().slice(0, 20)
+              : [];
+            if (!visualRecoveryResult) {
+              visualRecoveryOutcome = "result_shape_missing";
+            } else if (!visualRecoveryAnswers) {
+              visualRecoveryOutcome = "answers_shape_missing";
+            } else {
               for (const definition of missingVisualDefinitions) {
                 const answer = visualRecoveryAnswers[definition.answerKey];
-                if (!isRecord(answer) ||
-                    answer["valid"] === false ||
-                    answer["complete"] === false ||
-                    typeof answer["p_null"] !== "number" ||
-                    answer["p_null"] > 0.2 ||
-                    typeof answer["value"] !== "number" ||
-                    !Number.isFinite(answer["value"])) {
+                if (!isRecord(answer)) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "answer_missing_or_not_object";
                   continue;
                 }
+                if (answer["valid"] === false) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "answer_invalid";
+                  continue;
+                }
+                if (answer["complete"] === false) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "answer_incomplete";
+                  continue;
+                }
+                if (typeof answer["p_null"] !== "number" ||
+                    !Number.isFinite(answer["p_null"]) ||
+                    answer["p_null"] < 0 ||
+                    answer["p_null"] > 1) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "p_null_missing_or_invalid";
+                  continue;
+                }
+                visualRecoveryFieldPNull[definition.field] =
+                  Math.round(answer["p_null"] * 10_000) / 10_000;
+                if (answer["p_null"] > 0.2) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "confidence_rejected";
+                  continue;
+                }
+                if (typeof answer["value"] !== "number" || !Number.isFinite(answer["value"])) {
+                  visualRecoveryFieldDiagnostics[definition.field] = "value_missing_or_non_numeric";
+                  continue;
+                }
+                visualRecoveryFieldDiagnostics[definition.field] = "accepted";
                 visualObservations.push({
                   field: definition.field,
                   value: answer["value"],
@@ -575,10 +627,16 @@ export function createInvoiceExtractionProxyHandler(
                 });
                 visualRecoveryReturnedFields.push(definition.field);
               }
+              visualRecoveryOutcome = visualRecoveryReturnedFields.length > 0
+                ? "accepted_fields"
+                : "no_fields_accepted";
             }
           }
-        } catch {
-          // A failed visual-only recovery must not discard the validated primary extraction.
+        } catch (error) {
+          visualRecoveryOutcome = visualRecoveryController.signal.aborted
+            ? "request_timeout"
+            : "response_processing_error";
+          visualRecoveryErrorName = error instanceof Error ? error.name : "UnknownError";
         } finally {
           clearTimeout(visualRecoveryTimeout);
           visualRecoveryDurationMs = Math.max(
@@ -741,7 +799,7 @@ export function createInvoiceExtractionProxyHandler(
       }
 
       try {
-        console.info("[invoice-proxy] " + JSON.stringify({
+        telemetry({
           event: "invoice_extraction_completed",
           provider: PROVIDER,
           model: primaryClairicModelId,
@@ -770,7 +828,16 @@ export function createInvoiceExtractionProxyHandler(
           visualRecoveryFields,
           visualRecoveryReturnedFields,
           visualRecoveryDurationMs,
-        }));
+          visualRecoveryHttpStatus,
+          visualRecoveryOutcome,
+          visualRecoveryResponseKeys,
+          visualRecoveryResultKeys,
+          visualRecoveryAnswerKeys,
+          visualRecoveryTruncated,
+          visualRecoveryFieldDiagnostics,
+          visualRecoveryFieldPNull,
+          visualRecoveryErrorName,
+        });
       } catch { /* safe metrics must never interrupt extraction */ }
       return json(finalExtracted, 200);
     } finally {

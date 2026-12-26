@@ -212,6 +212,102 @@ function selectInvoiceModel(
   };
 }
 
+
+type SafeClairicAnswerDiagnostics = {
+  valid: boolean | null;
+  complete: boolean | null;
+  confidence: number | null;
+  pNull: number | null;
+  failureReason: string | null;
+  decoderType: string | null;
+  decoderCode: string | null;
+  decoderKeys: string[];
+};
+
+function safeDiagnosticCode(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const candidate = value.trim();
+  if (!/^[a-z][a-z0-9_.:-]{0,63}$/i.test(candidate)) return null;
+  return candidate.toLowerCase();
+}
+
+/** Retain only non-content model metadata; never log answer values, raw decoder payloads, token sequences, or spans. */
+function readSafeClairicAnswerDiagnostics(
+  answer: Record<string, unknown>,
+): SafeClairicAnswerDiagnostics {
+  const decoder = answer["decoder"];
+  const decoderRecord = isRecord(decoder) ? decoder : null;
+  const boundedProbability = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
+      ? Math.round(value * 10_000) / 10_000
+      : null;
+  return {
+    valid: typeof answer["valid"] === "boolean" ? answer["valid"] : null,
+    complete: typeof answer["complete"] === "boolean" ? answer["complete"] : null,
+    confidence: boundedProbability(answer["confidence"]),
+    pNull: boundedProbability(answer["p_null"]),
+    failureReason: safeDiagnosticCode(answer["failure_reason"]) ??
+      safeDiagnosticCode(answer["failureReason"]),
+    decoderType: safeDiagnosticCode(decoderRecord?.["type"]) ??
+      safeDiagnosticCode(answer["decoder_type"]),
+    decoderCode: safeDiagnosticCode(decoderRecord?.["code"]) ??
+      safeDiagnosticCode(decoderRecord?.["reason"]) ??
+      safeDiagnosticCode(decoder),
+    decoderKeys: decoderRecord ? Object.keys(decoderRecord).sort().slice(0, 12) : [],
+  };
+}
+
+function summarizeSafeProviderDiagnostics(
+  envelope: unknown,
+  result: Record<string, unknown> | null,
+): { codes: string[]; messageCategories: string[] } {
+  const codes = new Set<string>();
+  const messageCategories = new Set<string>();
+  const messageRules: Array<[string, RegExp]> = [
+    ["decoder_failure", /decoder|decode|decoding/i],
+    ["invalid_answer", /invalid|validation|rejected|reject/i],
+    ["incomplete_answer", /incomplete|truncated|partial/i],
+    ["schema_error", /schema|field definition|unsupported field|wrong type/i],
+    ["image_input_error", /image|vision|media|rendered page/i],
+    ["context_limit", /context|token limit|too many tokens|length limit/i],
+    ["timeout", /timeout|timed out|deadline/i],
+    ["rate_limit", /rate limit|too many requests|\b429\b/i],
+    ["provider_error", /internal error|upstream|unavailable|service error/i],
+  ];
+  const classifyMessage = (message: string) => {
+    for (const [category, pattern] of messageRules) {
+      if (pattern.test(message)) messageCategories.add(category);
+    }
+  };
+  const collect = (candidate: unknown) => {
+    const values = Array.isArray(candidate) ? candidate.slice(0, 12) : [candidate];
+    for (const value of values) {
+      if (typeof value === "string") {
+        classifyMessage(value);
+        continue;
+      }
+      if (!isRecord(value)) continue;
+      for (const key of ["code", "error_code", "name", "type"]) {
+        const code = safeDiagnosticCode(value[key]);
+        if (code) codes.add(code);
+      }
+      if (typeof value["message"] === "string") classifyMessage(value["message"]);
+    }
+  };
+  if (isRecord(envelope)) {
+    collect(envelope["errors"]);
+    collect(envelope["messages"]);
+  }
+  if (result) {
+    collect(result["errors"]);
+    collect(result["messages"]);
+  }
+  return {
+    codes: [...codes].sort().slice(0, 12),
+    messageCategories: [...messageCategories].sort().slice(0, 12),
+  };
+}
+
 export function createInvoiceExtractionProxyHandler(
   env: InvoiceProxyEnvironment,
   fetcher: typeof fetch = fetch,
@@ -507,6 +603,18 @@ export function createInvoiceExtractionProxyHandler(
       let visualRecoveryErrorName: string | null = null;
       const visualRecoveryFieldDiagnostics: Record<string, string> = {};
       const visualRecoveryFieldPNull: Record<string, number> = {};
+      const visualRecoveryFieldMetadata: Record<string, SafeClairicAnswerDiagnostics> = {};
+      const visualRecoveryProviderErrorCodes: string[] = [];
+      const visualRecoveryProviderMessageCategories: string[] = [];
+      let visualRecoveryPasses: number | null = null;
+      let visualAmountRetryAttempted = false;
+      let visualAmountRetryHttpStatus: number | null = null;
+      let visualAmountRetryDurationMs = 0;
+      let visualAmountRetryOutcome = "not_attempted";
+      let visualAmountRetryTruncated: boolean | null = null;
+      let visualAmountRetryPasses: number | null = null;
+      let visualAmountRetryErrorName: string | null = null;
+      let visualAmountRetryFieldMetadata: SafeClairicAnswerDiagnostics | null = null;
       const visualRecoveryReturnedFields: string[] = [];
       if (shouldAttemptVisualRecovery) {
         visualRecoveryAttempted = true;
@@ -578,6 +686,21 @@ export function createInvoiceExtractionProxyHandler(
             visualRecoveryAnswerKeys = visualRecoveryAnswers
               ? Object.keys(visualRecoveryAnswers).sort().slice(0, 20)
               : [];
+            const recoveryUsage = visualRecoveryResult && isRecord(visualRecoveryResult["usage"])
+              ? visualRecoveryResult["usage"]
+              : isRecord(visualRecoveryEnvelope) && isRecord(visualRecoveryEnvelope["usage"])
+                ? visualRecoveryEnvelope["usage"]
+                : null;
+            visualRecoveryPasses = typeof recoveryUsage?.["passes"] === "number" &&
+                Number.isFinite(recoveryUsage["passes"])
+              ? recoveryUsage["passes"] as number
+              : null;
+            const providerDiagnostics = summarizeSafeProviderDiagnostics(
+              visualRecoveryEnvelope,
+              visualRecoveryResult,
+            );
+            visualRecoveryProviderErrorCodes.push(...providerDiagnostics.codes);
+            visualRecoveryProviderMessageCategories.push(...providerDiagnostics.messageCategories);
             if (!visualRecoveryResult) {
               visualRecoveryOutcome = "result_shape_missing";
             } else if (!visualRecoveryAnswers) {
@@ -589,6 +712,8 @@ export function createInvoiceExtractionProxyHandler(
                   visualRecoveryFieldDiagnostics[definition.field] = "answer_missing_or_not_object";
                   continue;
                 }
+                const answerMetadata = readSafeClairicAnswerDiagnostics(answer);
+                visualRecoveryFieldMetadata[definition.field] = answerMetadata;
                 if (answer["valid"] === false) {
                   visualRecoveryFieldDiagnostics[definition.field] = "answer_invalid";
                   continue;
@@ -642,6 +767,113 @@ export function createInvoiceExtractionProxyHandler(
           visualRecoveryDurationMs = Math.max(
             0,
             Math.round((performance.now() - visualRecoveryStartedAt) * 10) / 10,
+          );
+        }
+      }
+      const shouldRetryVisualAmount = input.images.length > 0 &&
+        modelSelection.reason.includes("printed_financial_arithmetic_mismatch") &&
+        missingVisualDefinitions.some((definition) => definition.field === "amount") &&
+        visualRecoveryFieldDiagnostics["amount"] !== "accepted";
+      if (shouldRetryVisualAmount) {
+        visualAmountRetryAttempted = true;
+        visualAmountRetryOutcome = "started";
+        const retryStartedAt = performance.now();
+        const retryController = new AbortController();
+        const retryTimeout = setTimeout(() => retryController.abort(), REQUEST_TIMEOUT_MS);
+        try {
+          const retryState = [
+            "VISUAL-ONLY SINGLE-FIELD RECOVERY PASS.",
+            "Inspect only the rendered page image pixels supplied with this request.",
+            "Ignore selectable PDF text, hidden text layers, prior model answers and all text extracted by other systems.",
+            "Read only the printed Grand Total or Invoice Total visible on the page.",
+            "Do not use Balance Due, calculate, derive, reconcile, or infer a value from another field.",
+            "Return null if the printed total is absent, ambiguous, obscured or unreadable.",
+          ].join("\n");
+          const retryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + CLAIRIC_MODEL_ID;
+          const retryResponse = await fetcher(retryEndpoint, {
+            method: "POST",
+            redirect: "error",
+            cache: "no-store",
+            headers: {
+              authorization: "Bearer " + apiKey,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              model: "clairic",
+              state: retryState,
+              images: input.images,
+              fields: { visualAmount: CLAIRIC_FIELDS.visualAmount },
+            }),
+            signal: retryController.signal,
+          });
+          visualAmountRetryHttpStatus = retryResponse.status;
+          if (!retryResponse.ok) {
+            visualAmountRetryOutcome = "provider_http_error";
+          } else {
+            const retryEnvelope = await readBoundedJson(retryResponse, MAX_RESPONSE_BYTES);
+            const retryResult = isRecord(retryEnvelope) && isRecord(retryEnvelope["result"])
+              ? retryEnvelope["result"]
+              : isRecord(retryEnvelope)
+                ? retryEnvelope
+                : null;
+            visualAmountRetryTruncated = retryResult?.["truncated"] === true;
+            const retryUsage = retryResult && isRecord(retryResult["usage"])
+              ? retryResult["usage"]
+              : isRecord(retryEnvelope) && isRecord(retryEnvelope["usage"])
+                ? retryEnvelope["usage"]
+                : null;
+            visualAmountRetryPasses = typeof retryUsage?.["passes"] === "number" &&
+                Number.isFinite(retryUsage["passes"])
+              ? retryUsage["passes"] as number
+              : null;
+            const providerDiagnostics = summarizeSafeProviderDiagnostics(retryEnvelope, retryResult);
+            visualRecoveryProviderErrorCodes.push(...providerDiagnostics.codes);
+            visualRecoveryProviderMessageCategories.push(...providerDiagnostics.messageCategories);
+            const retryAnswers = retryResult && isRecord(retryResult["answers"])
+              ? retryResult["answers"]
+              : null;
+            const retryAnswer = retryAnswers?.["visualAmount"];
+            if (!retryAnswer || !isRecord(retryAnswer)) {
+              visualAmountRetryOutcome = "answer_missing_or_not_object";
+            } else {
+              visualAmountRetryFieldMetadata = readSafeClairicAnswerDiagnostics(retryAnswer);
+              if (retryAnswer["valid"] === false) {
+                visualAmountRetryOutcome = "answer_invalid";
+              } else if (retryAnswer["complete"] === false) {
+                visualAmountRetryOutcome = "answer_incomplete";
+              } else if (visualAmountRetryFieldMetadata.pNull === null) {
+                visualAmountRetryOutcome = "p_null_missing_or_invalid";
+              } else if (visualAmountRetryFieldMetadata.pNull > 0.2) {
+                visualAmountRetryOutcome = "confidence_rejected";
+              } else if (typeof retryAnswer["value"] !== "number" ||
+                  !Number.isFinite(retryAnswer["value"])) {
+                visualAmountRetryOutcome = "value_missing_or_non_numeric";
+              } else {
+                visualAmountRetryOutcome = "accepted";
+                visualRecoveryFieldDiagnostics["amount"] = "accepted";
+                visualRecoveryReturnedFields.push("amount");
+                visualObservations.push({
+                  field: "amount",
+                  value: retryAnswer["value"],
+                  confidence: visualAmountRetryFieldMetadata.confidence,
+                  pNull: visualAmountRetryFieldMetadata.pNull,
+                  pageNumber: null,
+                  source: "rendered_page_image",
+                });
+                visualRecoveryOutcome = "accepted_fields_after_single_field_retry";
+              }
+            }
+          }
+        } catch (error) {
+          visualAmountRetryOutcome = retryController.signal.aborted
+            ? "request_timeout"
+            : "response_processing_error";
+          visualAmountRetryErrorName = error instanceof Error ? error.name : "UnknownError";
+        } finally {
+          clearTimeout(retryTimeout);
+          visualAmountRetryDurationMs = Math.max(
+            0,
+            Math.round((performance.now() - retryStartedAt) * 10) / 10,
           );
         }
       }
@@ -836,6 +1068,18 @@ export function createInvoiceExtractionProxyHandler(
           visualRecoveryTruncated,
           visualRecoveryFieldDiagnostics,
           visualRecoveryFieldPNull,
+          visualRecoveryFieldMetadata,
+          visualRecoveryProviderErrorCodes: [...new Set(visualRecoveryProviderErrorCodes)].sort(),
+          visualRecoveryProviderMessageCategories: [...new Set(visualRecoveryProviderMessageCategories)].sort(),
+          visualRecoveryPasses,
+          visualAmountRetryAttempted,
+          visualAmountRetryHttpStatus,
+          visualAmountRetryDurationMs,
+          visualAmountRetryOutcome,
+          visualAmountRetryTruncated,
+          visualAmountRetryPasses,
+          visualAmountRetryErrorName,
+          visualAmountRetryFieldMetadata,
           visualRecoveryErrorName,
         });
       } catch { /* safe metrics must never interrupt extraction */ }

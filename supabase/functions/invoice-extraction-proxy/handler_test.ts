@@ -615,6 +615,123 @@ Deno.test("records per-field visual recovery rejection reasons without logging e
   assertEquals(Object.hasOwn(completion ?? {}, "visualRecoveryRawResponse"), false);
 });
 
+
+Deno.test("captures safe Clairic decoder diagnostics and retries only a conflicted visual grand total", async () => {
+  const conflictInput = {
+    ...input,
+    text: [
+      "Invoice # 204",
+      "Subtotal INR 40,000.00",
+      "GST (18%) INR 7,200.00",
+      "Grand Total INR 42,700.00",
+      "Notes: Standard commercial invoice; delivery and service terms are agreed separately. ".repeat(6),
+    ].join("\n"),
+  };
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const telemetry: Record<string, unknown>[] = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url: String(inputValue), body });
+    if (calls.length === 1) {
+      const envelope = clairicEnvelope(String(body.state));
+      const answers = envelope.result.answers as Record<string, unknown>;
+      answers["amount"] = scalarAnswer("number", 42700);
+      answers["subtotal"] = scalarAnswer("number", 40000);
+      answers["gstAmount"] = scalarAnswer("number", 7200);
+      answers["visualQuantity"] = scalarAnswer("number", 5);
+      return Response.json(envelope);
+    }
+    if (calls.length === 2) {
+      return Response.json({
+        success: true,
+        errors: [{ code: "MODEL_DECODE_REJECTED" }],
+        messages: ["Decoder marked visual answer invalid for source value 47,200."],
+        result: {
+          model: "clairic-27b",
+          truncated: true,
+          answers: {
+            visualUnitRate: scalarAnswer("number", 8000),
+            visualAmount: {
+              ...scalarAnswer("number", 47200),
+              valid: false,
+              complete: false,
+              failure_reason: "invalid_image_evidence",
+              decoder: { type: "number", code: "no_visual_match", tokens: [47, 200] },
+            },
+            visualSubtotal: scalarAnswer("number", 40000),
+            visualGstAmount: scalarAnswer("number", 7200),
+          },
+          usage: { passes: 1 },
+        },
+      });
+    }
+    return Response.json({
+      success: true,
+      result: {
+        model: "clairic-27b",
+        truncated: false,
+        answers: {
+          visualAmount: {
+            ...scalarAnswer("number", 47200),
+            valid: true,
+            complete: true,
+            confidence: 0.999,
+            p_null: 0.001,
+          },
+        },
+        usage: { passes: 1 },
+      },
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    undefined,
+    (event) => telemetry.push({ ...event }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-flowwork-invoice-proxy-token": token,
+    },
+    body: JSON.stringify(conflictInput),
+  }));
+
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(calls.length, 3);
+  assertEquals(Object.keys(calls[2]?.body.fields as Record<string, unknown>), ["visualAmount"]);
+  assertEquals(calls[2]?.body.images, input.images);
+  assertStringIncludes(String(calls[2]?.body.state), "SINGLE-FIELD");
+  assertEquals(result.amount, 47200);
+  assertEquals(
+    result.visualObservations.find((item: Record<string, unknown>) => item.field === "amount")?.value,
+    47200,
+  );
+  const completion = telemetry.find((event) => event.event === "invoice_extraction_completed");
+  assertEquals(completion?.visualRecoveryProviderErrorCodes, ["model_decode_rejected"]);
+  assertEquals(completion?.visualRecoveryProviderMessageCategories, ["decoder_failure", "invalid_answer"]);
+  const fieldMetadata = completion?.visualRecoveryFieldMetadata as
+    Record<string, unknown> | undefined;
+  assertEquals(fieldMetadata?.["amount"], {
+    valid: false,
+    complete: false,
+    confidence: 0.999,
+    pNull: 0.001,
+    failureReason: "invalid_image_evidence",
+    decoderType: "number",
+    decoderCode: "no_visual_match",
+    decoderKeys: ["code", "tokens", "type"],
+  });
+  assertEquals(completion?.visualAmountRetryAttempted, true);
+  assertEquals(completion?.visualAmountRetryOutcome, "accepted");
+  assertEquals(completion?.visualAmountRetryPasses, 1);
+  assertEquals(JSON.stringify(completion).includes("47,200"), false);
+  assertEquals(JSON.stringify(completion).includes("47200"), false);
+  assertEquals(JSON.stringify(completion).includes('"tokens":[47,200]'), false);
+});
+
 Deno.test("routes clear single-document invoices to Flash even with the legacy model configuration", async () => {
   let capturedUrl = "";
   let capturedBody: Record<string, unknown> = {};

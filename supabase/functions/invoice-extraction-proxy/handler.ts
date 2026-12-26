@@ -1101,8 +1101,6 @@ export function createInvoiceExtractionProxyHandler(
           durationMs: proxyDurationMs,
           primaryInferenceDurationMs,
           financialRecoveryDurationMs,
-          visualRecoveryDurationMs,
-          visualAmountRetryDurationMs,
           llamaFallbackDurationMs,
           passes: typeof usage["passes"] === "number" ? usage["passes"] : null,
           truncated: result["truncated"] === true,

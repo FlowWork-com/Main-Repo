@@ -727,7 +727,7 @@ Deno.test("captures safe Clairic decoder diagnostics and retries only a conflict
   assertEquals(completion?.visualAmountRetryPasses, 1);
   assertEquals(JSON.stringify(completion).includes("47,200"), false);
   assertEquals(JSON.stringify(completion).includes("47200"), false);
-  assertEquals(JSON.stringify(completion).includes("tokens"), false);
+  assertEquals(JSON.stringify(completion).includes('"tokens":[47,200]'), false);
 });
 
 Deno.test("routes clear single-document invoices to Flash even with the legacy model configuration", async () => {

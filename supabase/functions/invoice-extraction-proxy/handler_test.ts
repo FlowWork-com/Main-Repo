@@ -198,10 +198,12 @@ Deno.test("runs bounded visual recovery for image-only scans when primary visual
   assertEquals(result.visualObservations.some((item: Record<string, unknown>) => item.field === "amount"), true);
 });
 
-Deno.test("does not create visual observations without supplied page images", async () => {
+Deno.test("omits image-only fields when no page images are supplied", async () => {
   const textOnlyInput = { ...input, images: [] };
+  let capturedFields: Record<string, unknown> = {};
   const fetcher: typeof fetch = async (_inputValue, init) => {
     const body = JSON.parse(String(init?.body));
+    capturedFields = body.fields as Record<string, unknown>;
     const envelope = clairicEnvelope(String(body.state));
     return Response.json(envelope);
   };
@@ -213,6 +215,14 @@ Deno.test("does not create visual observations without supplied page images", as
   }));
   assertEquals(response.status, 200);
   assertEquals((await response.json()).visualObservations, []);
+  assertEquals(Object.keys(capturedFields).filter((field) => field.startsWith("visual")), []);
+  assertEquals(typeof capturedFields["invoiceNumber"], "object");
+  assertEquals(typeof capturedFields["quantity"], "object");
+  assertEquals(typeof capturedFields["unitRate"], "object");
+  assertEquals(typeof capturedFields["amount"], "object");
+  assertEquals(typeof capturedFields["subtotal"], "object");
+  assertEquals(typeof capturedFields["gstAmount"], "object");
+  assertEquals(typeof capturedFields["status"], "object");
 });
 
 Deno.test("falls back to Llama 4 Scout only when the Clairic model is unavailable", async () => {

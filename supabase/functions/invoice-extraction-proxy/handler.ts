@@ -212,6 +212,21 @@ function selectInvoiceModel(
   };
 }
 
+/**
+ * Image-only fields cannot be grounded when no page pixels were supplied.
+ * Omitting them avoids asking the provider to emit guaranteed-null answers
+ * while retaining the full visual schema for scanned and image-backed invoices.
+ */
+function selectInvoiceFields(input: Pick<ExtractInput, "images">): Record<string, unknown> {
+  if (input.images.length > 0) return CLAIRIC_FIELDS;
+
+  const fields: Record<string, unknown> = { ...CLAIRIC_FIELDS };
+  for (const fieldName of Object.keys(fields)) {
+    if (fieldName.startsWith("visual")) delete fields[fieldName];
+  }
+  return fields;
+}
+
 
 type SafeClairicAnswerDiagnostics = {
   valid: boolean | null;
@@ -549,7 +564,7 @@ export function createInvoiceExtractionProxyHandler(
             model: primaryClairicModelName,
             state,
             images: input.images,
-            fields: CLAIRIC_FIELDS,
+            fields: selectInvoiceFields(input),
           }),
           signal: controller.signal,
         });

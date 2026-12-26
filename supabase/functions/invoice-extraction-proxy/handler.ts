@@ -493,7 +493,7 @@ export function createInvoiceExtractionProxyHandler(
         missingVisualDefinitions.length > 0 &&
         (
           modelSelection.reason.includes("printed_financial_arithmetic_mismatch") ||
-          input.text.trim().length < 100
+          input.text.trim().length < 40
         );
       let visualRecoveryAttempted = false;
       let visualRecoveryDurationMs = 0;

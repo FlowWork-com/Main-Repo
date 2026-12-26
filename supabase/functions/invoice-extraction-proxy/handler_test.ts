@@ -701,6 +701,16 @@ Deno.test("routes clear single-document invoices to Flash even with the legacy m
   assertEquals(response.headers.get("x-flowwork-ocr-model-route"), "fast");
   assertEquals(response.headers.get("x-flowwork-ocr-llama-fallback-used"), "false");
   assertEquals(Number(response.headers.get("x-flowwork-ocr-proxy-duration-ms")) >= 0, true);
+  for (const header of [
+    "x-flowwork-ocr-primary-duration-ms",
+    "x-flowwork-ocr-financial-recovery-duration-ms",
+    "x-flowwork-ocr-visual-recovery-duration-ms",
+    "x-flowwork-ocr-visual-amount-retry-duration-ms",
+    "x-flowwork-ocr-llama-fallback-duration-ms",
+  ]) {
+    const value = response.headers.get(header);
+    assertEquals(value !== null && /^\\d+$/.test(value) && Number(value) <= 60_000, true);
+  }
   const headerText = [...response.headers.entries()].map(([key, value]) => key + ":" + value).join("\\n");
   assertEquals(headerText.includes(input.text), false);
 });

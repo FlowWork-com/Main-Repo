@@ -174,12 +174,9 @@ function selectInvoiceModel(
   if (hasPrintedFinancialArithmeticMismatch(text)) {
     complexitySignals.push("printed_financial_arithmetic_mismatch");
   }
-  const tabularRows = text.split(/\r?\n/).filter((line) => {
-    const cells = line.split(/\t+|\s{2,}/).map((cell) => cell.trim()).filter(Boolean);
-    const numericCells = cells.filter((cell) => /^(?:[₹$€£]\s*)?[+-]?\d[\d,]*(?:\.\d{1,2})?$/.test(cell)).length;
-    return cells.length >= 3 && numericCells >= 2;
-  });
-  if (tabularRows.length >= 4) complexitySignals.push("multiple_line_items");
+  if (countInvoiceLineItemRows(text) >= 4) {
+    complexitySignals.push("multiple_line_items");
+  }
   if (/\b(?:credit note|debit note|pro\s*forma|reverse charge|withholding|tds|tcs|retention|foreign currency|exchange rate|multi[- ]currency|multiple currencies|partial payment|installments?|customs duty|tax exempt|tax exemption|mixed tax)\b/i.test(normalized)) {
     complexitySignals.push("commercial_or_tax_edge_case");
   }
@@ -210,6 +207,70 @@ function selectInvoiceModel(
     route: "fast",
     reason: "clear_single_document",
   };
+}
+
+
+
+/**
+ * Count actual invoice item rows under an explicit Description/Qty/Unit Rate
+ * header. Generic numeric table rows also include tax and totals summaries;
+ * counting those as line items can route an ordinary invoice to the slower
+ * full model. A row must align with the labelled quantity and unit-rate
+ * columns, and totals/tax summary rows are excluded.
+ */
+function countInvoiceLineItemRows(text: string): number {
+  const lines = text.split(/\r?\n/);
+  let totalRows = 0;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const header = splitInvoiceTableCells(lines[index] ?? "");
+    if (!header) continue;
+
+    const descriptionIndex = header.findIndex(isDescriptionHeader);
+    const quantityIndex = header.findIndex((cell) =>
+      /^(?:qty\.?(?:\s*\([^)]*\))?|quantity(?:\s*\([^)]*\))?)$/i.test(cell)
+    );
+    const rateIndex = header.findIndex((cell) =>
+      /^(?:unit\s*(?:rate|price)|rate\s+per\s+unit|price\s+per\s+unit)(?:\s*\([^)]*\))?$/i.test(cell)
+    );
+    if (descriptionIndex < 0 || quantityIndex < 0 || rateIndex < 0) continue;
+
+    const supportsWrappedDescription = descriptionIndex > 0 &&
+      descriptionIndex < quantityIndex &&
+      isInvoiceRowNumberHeader(header[0] ?? "");
+
+    for (let rowIndex = index + 1; rowIndex < lines.length; rowIndex += 1) {
+      const cells = splitInvoiceTableCells(lines[rowIndex] ?? "");
+      if (!cells) continue;
+
+      const firstCell = cells[0] ?? "";
+      const isSummaryRow =
+        /^(?:sub\s*total|taxable\s+(?:value|amount)|grand\s*total|invoice\s*total|total(?:\s+(?:amount|payable|due))?|discount|round(?:ing)?\s*off|amount\s+in\s+words)\b/i.test(firstCell) ||
+        /^(?:cgst|sgst|igst|gst|vat|tax)(?:\s*\([^)]*\))?(?:\s*@\s*\d+(?:\.\d+)?\s*%)?$/i.test(firstCell);
+      if (isSummaryRow) break;
+
+      let alignedQuantityIndex = quantityIndex;
+      let alignedRateIndex = rateIndex;
+      if (cells.length !== header.length) {
+        // PDF.js can omit one wrapped description cell while retaining the
+        // numeric item columns. Mirror the conservative alignment used by
+        // recoverSingleRowQuantityAndRate; do not guess other missing cells.
+        const isSingleWrappedDescription = supportsWrappedDescription &&
+          cells.length === header.length - 1 &&
+          /^\d{1,4}$/.test(firstCell);
+        if (!isSingleWrappedDescription) continue;
+        if (descriptionIndex < quantityIndex) alignedQuantityIndex -= 1;
+        if (descriptionIndex < rateIndex) alignedRateIndex -= 1;
+      }
+
+      if (cells.length <= Math.max(alignedQuantityIndex, alignedRateIndex)) continue;
+      const quantity = parseFallbackFinancialNumber("quantity", cells[alignedQuantityIndex]);
+      const unitRate = parseFallbackFinancialNumber("unitRate", cells[alignedRateIndex]);
+      if (quantity !== null && unitRate !== null) totalRows += 1;
+    }
+  }
+
+  return totalRows;
 }
 
 /**

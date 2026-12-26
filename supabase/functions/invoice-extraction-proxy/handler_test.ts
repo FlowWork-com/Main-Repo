@@ -688,6 +688,87 @@ Deno.test("rejects ambiguous generated visual totals and preserves the selectabl
   assertEquals(JSON.stringify(completion).includes("47200"), false);
 });
 
+Deno.test("does not mistake tax and totals summary rows for multiple invoice items", async () => {
+  const singleItemWithSummary = {
+    ...input,
+    images: [],
+    text: [
+      "Invoice # 123",
+      "Description\tQty\tUnit Rate\tAmount",
+      "Office stationery\t4\t250.00\t1,000.00",
+      "Subtotal\t1,000.00",
+      "CGST\t9.00\t90.00",
+      "SGST\t9.00\t90.00",
+      "Other adjustment\t0.00\t0.00",
+      "Grand Total\t1,180.00",
+    ].join("\n"),
+  };
+  let capturedUrl = "";
+  let capturedBody: Record<string, unknown> = {};
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    capturedUrl = String(inputValue);
+    capturedBody = JSON.parse(String(init?.body));
+    return Response.json(clairicEnvelope(String(capturedBody.state)));
+  };
+  const telemetry: Record<string, unknown>[] = [];
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    undefined,
+    (entry) => telemetry.push({ ...entry }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-flowwork-invoice-proxy-token": token,
+    },
+    body: JSON.stringify(singleItemWithSummary),
+  }));
+
+  assertEquals(response.status, 200);
+  assertStringIncludes(capturedUrl, "/ai/run/@cf/cloudflare/clairic-flash");
+  assertEquals(capturedBody.model, "clairic-flash");
+  assertEquals(response.headers.get("x-flowwork-ocr-model-route"), "fast");
+  const completion = telemetry.find((event) => event.event === "invoice_extraction_completed");
+  assertEquals(completion?.modelSelectionReason, "clear_single_document");
+});
+
+Deno.test("keeps the full Clairic route for four actual labelled invoice item rows", async () => {
+  const multiItemInvoice = {
+    ...input,
+    images: [],
+    text: [
+      "Invoice # 123",
+      "Description\tQty\tUnit Rate\tAmount",
+      "Office paper\t4\t250.00\t1,000.00",
+      "Pens\t6\t20.00\t120.00",
+      "Folders\t3\t80.00\t240.00",
+      "Ink cartridges\t2\t450.00\t900.00",
+      "Subtotal\t2,260.00",
+      "Grand Total\t2,260.00",
+    ].join("\n"),
+  };
+  let capturedUrl = "";
+  const handler = createInvoiceExtractionProxyHandler(environment, async (inputValue, init) => {
+    capturedUrl = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    return Response.json(clairicEnvelope(String(body.state)));
+  });
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-flowwork-invoice-proxy-token": token,
+    },
+    body: JSON.stringify(multiItemInvoice),
+  }));
+
+  assertEquals(response.status, 200);
+  assertStringIncludes(capturedUrl, "/ai/run/@cf/cloudflare/clairic");
+  assertEquals(response.headers.get("x-flowwork-ocr-model-route"), "full");
+});
+
 Deno.test("routes clear single-document invoices to Flash even with the legacy model configuration", async () => {
   let capturedUrl = "";
   let capturedBody: Record<string, unknown> = {};

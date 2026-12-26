@@ -91,11 +91,6 @@ const CLAIRIC_FIELDS = {
     decimals: 2,
     instructions: "VISUAL-ONLY: read the printed Grand Total or Invoice Total from the rendered invoice page image pixels. Ignore the selectable text in state, including any hidden or conflicting PDF text. Do not use Balance Due or calculate a total. Return null if the visible page does not clearly show the total.",
   },
-  visualAmountText: {
-    type: "text",
-    source_only: true,
-    instructions: "VISUAL-ONLY: transcribe the exact printed Grand Total or Invoice Total from the rendered invoice page image pixels. Preserve the printed currency symbol or code, digit grouping and decimal places. Ignore selectable or hidden PDF text. Do not use Balance Due, calculate or infer a total. Return only the one printed monetary value, or null if it is absent, ambiguous, obscured or unreadable.",
-  },
   visualSubtotal: {
     type: "number",
     source_only: true,
@@ -591,22 +586,22 @@ export function createInvoiceExtractionProxyHandler(
         (definition) => !existingVisualFields.has(definition.field),
       );
       const visualRecoveryFields = missingVisualDefinitions.map((definition) => definition.field);
-      const shouldUseVisualAmountTextRetry = input.images.length > 0 &&
+      const shouldUseVisualAmountVisionRetry = input.images.length > 0 &&
         modelSelection.reason.includes("printed_financial_arithmetic_mismatch") &&
         missingVisualDefinitions.some((definition) => definition.field === "amount");
       // A total contradiction gets one focused text-valued visual extraction.
       // Avoid spending a broad multi-field visual pass before that same total retry.
       const shouldAttemptVisualRecovery = input.images.length > 0 &&
         missingVisualDefinitions.length > 0 &&
-        !shouldUseVisualAmountTextRetry &&
+        !shouldUseVisualAmountVisionRetry &&
         input.text.trim().length < 40;
       let visualRecoveryAttempted = false;
       let visualRecoveryDurationMs = 0;
       let visualRecoveryHttpStatus: number | null = null;
       let visualRecoveryOutcome = shouldAttemptVisualRecovery
         ? "not_started"
-        : shouldUseVisualAmountTextRetry
-          ? "deferred_to_visual_amount_text_retry"
+        : shouldUseVisualAmountVisionRetry
+          ? "deferred_to_visual_amount_vision_retry"
           : "not_attempted";
       let visualRecoveryResponseKeys: string[] = [];
       let visualRecoveryResultKeys: string[] = [];
@@ -620,13 +615,13 @@ export function createInvoiceExtractionProxyHandler(
       const visualRecoveryProviderMessageCategories: string[] = [];
       let visualRecoveryPasses: number | null = null;
       let visualAmountRetryAttempted = false;
+      let visualAmountRetryModel: string | null = null;
       let visualAmountRetryHttpStatus: number | null = null;
       let visualAmountRetryDurationMs = 0;
       let visualAmountRetryOutcome = "not_attempted";
       let visualAmountRetryTruncated: boolean | null = null;
       let visualAmountRetryPasses: number | null = null;
       let visualAmountRetryErrorName: string | null = null;
-      let visualAmountRetryFieldMetadata: SafeClairicAnswerDiagnostics | null = null;
       const visualRecoveryReturnedFields: string[] = [];
       if (shouldAttemptVisualRecovery) {
         visualRecoveryAttempted = true;
@@ -782,7 +777,7 @@ export function createInvoiceExtractionProxyHandler(
           );
         }
       }
-      const shouldRetryVisualAmount = shouldUseVisualAmountTextRetry &&
+      const shouldRetryVisualAmount = shouldUseVisualAmountVisionRetry &&
         visualRecoveryFieldDiagnostics["amount"] !== "accepted";
       if (shouldRetryVisualAmount) {
         visualAmountRetryAttempted = true;
@@ -791,29 +786,45 @@ export function createInvoiceExtractionProxyHandler(
         const retryController = new AbortController();
         const retryTimeout = setTimeout(() => retryController.abort(), REQUEST_TIMEOUT_MS);
         try {
-          const retryState = [
-            "VISUAL-ONLY SINGLE-FIELD RECOVERY PASS.",
-            "Inspect only the rendered page image pixels supplied with this request.",
-            "Ignore selectable PDF text, hidden text layers, prior model answers and all text extracted by other systems.",
-            "Transcribe the exact printed Grand Total or Invoice Total as text from the page image.",
-            "Preserve its currency symbol or code, comma grouping and decimal places.",
-            "Do not use Balance Due, calculate, derive, reconcile, or infer a value from another field.",
-            "Return only one printed monetary value, or null if absent, ambiguous, obscured or unreadable.",
-          ].join("\n");
-          const retryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + CLAIRIC_MODEL_ID;
+          visualAmountRetryModel = LEGACY_MODEL_ID;
+          const retryPrompt = [
+            "VISUAL-ONLY SINGLE-FIELD INVOICE OCR.",
+            "Inspect only visible pixels in the attached invoice page images.",
+            "Ignore selectable PDF text, hidden text layers and all prior extracted values; none are provided in this request.",
+            "Transcribe only the printed Grand Total or Invoice Total. Do not use Balance Due.",
+            "Do not calculate, derive, reconcile or infer a value from subtotal, tax, line items or any other field.",
+            "Preserve the printed currency symbol or code, digit grouping and decimal places.",
+            "Return exactly one JSON object with only the key visualAmount and its exact printed monetary value as a string, for example ₹47,200.00.",
+            "Return visualAmount as null when the total is absent, ambiguous, obscured or unreadable. Never return multiple candidates or explanatory prose.",
+          ].join("\\n");
+          const retryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/v1/chat/completions";
           const retryResponse = await fetcher(retryEndpoint, {
             method: "POST",
             redirect: "error",
             cache: "no-store",
             headers: {
               authorization: "Bearer " + apiKey,
+              "cf-aig-gateway-id": "default",
               "content-type": "application/json",
             },
             body: JSON.stringify({
-              model: "clairic",
-              state: retryState,
-              images: input.images,
-              fields: { visualAmountText: CLAIRIC_FIELDS.visualAmountText },
+              model: LEGACY_MODEL_ID,
+              max_tokens: 160,
+              temperature: 0.1,
+              response_format: { type: "json_object" },
+              messages: [
+                {
+                  role: "system",
+                  content: "You are a strict visual invoice OCR extractor. Use only the attached image pixels as evidence. Do not use outside knowledge or calculate financial amounts.",
+                },
+                {
+                  role: "user",
+                  content: [
+                    { type: "text", text: retryPrompt },
+                    ...input.images.map((url) => ({ type: "image_url", image_url: { url } })),
+                  ],
+                },
+              ],
             }),
             signal: retryController.signal,
           });
@@ -822,60 +833,53 @@ export function createInvoiceExtractionProxyHandler(
             visualAmountRetryOutcome = "provider_http_error";
           } else {
             const retryEnvelope = await readBoundedJson(retryResponse, MAX_RESPONSE_BYTES);
-            const retryResult = isRecord(retryEnvelope) && isRecord(retryEnvelope["result"])
-              ? retryEnvelope["result"]
-              : isRecord(retryEnvelope)
-                ? retryEnvelope
-                : null;
-            visualAmountRetryTruncated = retryResult?.["truncated"] === true;
-            const retryUsage = retryResult && isRecord(retryResult["usage"])
-              ? retryResult["usage"]
-              : isRecord(retryEnvelope) && isRecord(retryEnvelope["usage"])
-                ? retryEnvelope["usage"]
-                : null;
-            visualAmountRetryPasses = typeof retryUsage?.["passes"] === "number" &&
-                Number.isFinite(retryUsage["passes"])
-              ? retryUsage["passes"] as number
+            const firstChoice = isRecord(retryEnvelope) && Array.isArray(retryEnvelope["choices"])
+              ? retryEnvelope["choices"][0]
               : null;
-            const providerDiagnostics = summarizeSafeProviderDiagnostics(retryEnvelope, retryResult);
-            visualRecoveryProviderErrorCodes.push(...providerDiagnostics.codes);
-            visualRecoveryProviderMessageCategories.push(...providerDiagnostics.messageCategories);
-            const retryAnswers = retryResult && isRecord(retryResult["answers"])
-              ? retryResult["answers"]
-              : null;
-            const retryAnswer = retryAnswers?.["visualAmountText"];
-            if (!retryAnswer || !isRecord(retryAnswer)) {
-              visualAmountRetryOutcome = "answer_missing_or_not_object";
+            const finishReason = isRecord(firstChoice) ? firstChoice["finish_reason"] : null;
+            visualAmountRetryTruncated = finishReason === "length";
+            const retryContent = readCompletionContent(retryEnvelope);
+            if (visualAmountRetryTruncated) {
+              visualAmountRetryOutcome = "response_truncated";
+            } else if (!retryContent) {
+              visualAmountRetryOutcome = "no_text_completion";
             } else {
-              visualAmountRetryFieldMetadata = readSafeClairicAnswerDiagnostics(retryAnswer);
-              if (retryAnswer["valid"] === false) {
-                visualAmountRetryOutcome = "answer_invalid";
-              } else if (retryAnswer["complete"] === false) {
-                visualAmountRetryOutcome = "answer_incomplete";
-              } else if (visualAmountRetryFieldMetadata.pNull === null) {
-                visualAmountRetryOutcome = "p_null_missing_or_invalid";
-              } else if (visualAmountRetryFieldMetadata.pNull > 0.2) {
-                visualAmountRetryOutcome = "confidence_rejected";
-              } else if (typeof retryAnswer["value"] !== "string") {
-                visualAmountRetryOutcome = "value_not_text";
-              } else {
-                const visualAmount = parseVisualAmountText(retryAnswer["value"]);
-                if (visualAmount === null) {
-                  visualAmountRetryOutcome = "text_value_not_unambiguous_money";
+              let retryJson: unknown = null;
+              try {
+                retryJson = JSON.parse(retryContent);
+              } catch {
+                visualAmountRetryOutcome = "invalid_json";
+              }
+              if (isRecord(retryJson)) {
+                const visualAmountText = retryJson["visualAmount"];
+                if (visualAmountText === null) {
+                  visualAmountRetryOutcome = "visual_total_not_readable";
+                } else if (typeof visualAmountText !== "string") {
+                  visualAmountRetryOutcome = "value_not_text";
                 } else {
-                  visualAmountRetryOutcome = "accepted";
-                  visualRecoveryFieldDiagnostics["amount"] = "accepted";
-                  visualRecoveryReturnedFields.push("amount");
-                  visualObservations.push({
-                    field: "amount",
-                    value: visualAmount,
-                    confidence: visualAmountRetryFieldMetadata.confidence,
-                    pNull: visualAmountRetryFieldMetadata.pNull,
-                    pageNumber: null,
-                    source: "rendered_page_image",
-                  });
-                  visualRecoveryOutcome = "accepted_fields_after_single_field_text_retry";
+                  const visualAmount = parseVisualAmountText(visualAmountText);
+                  if (visualAmount === null) {
+                    visualAmountRetryOutcome = "text_value_not_unambiguous_money";
+                  } else {
+                    // This is a generated OCR transcription, not a calibrated Clairic
+                    // answer. Preserve it as unverified image evidence; do not promote
+                    // it over the selectable-text source value.
+                    visualAmountRetryOutcome = "observation_captured_unverified";
+                    visualRecoveryFieldDiagnostics["amount"] = "unverified_visual_observation";
+                    visualRecoveryReturnedFields.push("amount");
+                    visualObservations.push({
+                      field: "amount",
+                      value: visualAmount,
+                      confidence: null,
+                      pNull: null,
+                      pageNumber: null,
+                      source: "rendered_page_image",
+                    });
+                    visualRecoveryOutcome = "captured_unverified_observation_after_single_field_vision_retry";
+                  }
                 }
+              } else if (visualAmountRetryOutcome === "started") {
+                visualAmountRetryOutcome = "invalid_json_object";
               }
             }
           }
@@ -909,7 +913,15 @@ export function createInvoiceExtractionProxyHandler(
             ? visualFieldMap[observation["field"]]
             : undefined;
           const value = observation["value"];
-          if (field && typeof value === "number" && Number.isFinite(value)) {
+          const pNull = observation["pNull"];
+          if (
+            field &&
+            typeof value === "number" &&
+            Number.isFinite(value) &&
+            typeof pNull === "number" &&
+            Number.isFinite(pNull) &&
+            pNull <= 0.2
+          ) {
             finalExtracted[field] = value;
           }
         }
@@ -1088,13 +1100,13 @@ export function createInvoiceExtractionProxyHandler(
           visualRecoveryProviderMessageCategories: [...new Set(visualRecoveryProviderMessageCategories)].sort(),
           visualRecoveryPasses,
           visualAmountRetryAttempted,
+          visualAmountRetryModel,
           visualAmountRetryHttpStatus,
           visualAmountRetryDurationMs,
           visualAmountRetryOutcome,
           visualAmountRetryTruncated,
           visualAmountRetryPasses,
           visualAmountRetryErrorName,
-          visualAmountRetryFieldMetadata,
           visualRecoveryErrorName,
         });
       } catch { /* safe metrics must never interrupt extraction */ }
@@ -1341,6 +1353,7 @@ function recoverCriticalFinancialFieldsFromText(
 }
 
 function parseVisualAmountText(value: unknown): number | null {
+  // Accept only one bounded currency/number token from the image-only vision response.
   if (typeof value !== "string") return null;
   const text = value.trim();
   // A field-level transcription must be one bounded monetary token, not prose

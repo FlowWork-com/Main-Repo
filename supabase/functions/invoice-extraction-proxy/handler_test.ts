@@ -696,6 +696,13 @@ Deno.test("routes clear single-document invoices to Flash even with the legacy m
   assertEquals(response.status, 200);
   assertStringIncludes(capturedUrl, "/ai/run/@cf/cloudflare/clairic-flash");
   assertEquals(capturedBody.model, "clairic-flash");
+  assertEquals(response.headers.get("x-flowwork-ocr-provider"), "cloudflare-workers-ai");
+  assertEquals(response.headers.get("x-flowwork-ocr-primary-model"), "clairic-flash");
+  assertEquals(response.headers.get("x-flowwork-ocr-model-route"), "fast");
+  assertEquals(response.headers.get("x-flowwork-ocr-llama-fallback-used"), "false");
+  assertEquals(Number(response.headers.get("x-flowwork-ocr-proxy-duration-ms")) >= 0, true);
+  const headerText = [...response.headers.entries()].map(([key, value]) => key + ":" + value).join("\\n");
+  assertEquals(headerText.includes(input.text), false);
 });
 
 Deno.test("routes commercial and tax edge cases to full Clairic", async () => {
@@ -720,6 +727,9 @@ Deno.test("routes commercial and tax edge cases to full Clairic", async () => {
   assertEquals(response.status, 200);
   assertStringIncludes(capturedUrl, "/ai/run/@cf/cloudflare/clairic");
   assertEquals(capturedBody.model, "clairic");
+  assertEquals(response.headers.get("x-flowwork-ocr-provider"), "cloudflare-workers-ai");
+  assertEquals(response.headers.get("x-flowwork-ocr-primary-model"), "clairic");
+  assertEquals(response.headers.get("x-flowwork-ocr-model-route"), "full");
 });
 
 Deno.test("promotes non-truncated uncertain Flash financial fields to full Clairic", async () => {

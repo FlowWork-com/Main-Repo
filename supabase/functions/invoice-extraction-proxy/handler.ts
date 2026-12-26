@@ -1056,6 +1056,7 @@ export function createInvoiceExtractionProxyHandler(
         }
       }
 
+      const proxyDurationMs = Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10);
       try {
         telemetry({
           event: "invoice_extraction_completed",
@@ -1064,7 +1065,7 @@ export function createInvoiceExtractionProxyHandler(
           modelRoute: modelSelection.route,
           modelSelectionReason: modelSelection.reason,
           recoveryModel: recoveryAttempted ? recoveryModelId : null,
-          durationMs: Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10),
+          durationMs: proxyDurationMs,
           passes: typeof usage["passes"] === "number" ? usage["passes"] : null,
           truncated: result["truncated"] === true,
           nullFieldCount: Object.values(finalExtracted).filter((field) => field === null).length,
@@ -1108,7 +1109,13 @@ export function createInvoiceExtractionProxyHandler(
           visualRecoveryErrorName,
         });
       } catch { /* safe metrics must never interrupt extraction */ }
-      return json(finalExtracted, 200);
+      return json(finalExtracted, 200, {
+        "x-flowwork-ocr-provider": PROVIDER,
+        "x-flowwork-ocr-primary-model": primaryClairicModelName,
+        "x-flowwork-ocr-model-route": modelSelection.route,
+        "x-flowwork-ocr-proxy-duration-ms": String(proxyDurationMs),
+        "x-flowwork-ocr-llama-fallback-used": fallbackRecoveryUsed ? "true" : "false",
+      });
     } finally {
       clearTimeout(timeout);
     }
@@ -1463,9 +1470,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function json(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+function json(value: unknown, status = 200, extraHeaders: HeadersInit = {}): Response {
+  const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
   });
+  new Headers(extraHeaders).forEach((headerValue, name) => headers.set(name, headerValue));
+  return new Response(JSON.stringify(value), { status, headers });
 }

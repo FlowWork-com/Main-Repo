@@ -709,7 +709,7 @@ Deno.test("routes clear single-document invoices to Flash even with the legacy m
     "x-flowwork-ocr-llama-fallback-duration-ms",
   ]) {
     const value = response.headers.get(header);
-    assertEquals(value !== null && /^\\d+$/.test(value) && Number(value) <= 60_000, true);
+    assertEquals(value !== null && /^\d+$/.test(value) && Number(value) <= 60_000, true);
   }
   const headerText = [...response.headers.entries()].map(([key, value]) => key + ":" + value).join("\\n");
   assertEquals(headerText.includes(input.text), false);

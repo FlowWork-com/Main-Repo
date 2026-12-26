@@ -91,6 +91,11 @@ const CLAIRIC_FIELDS = {
     decimals: 2,
     instructions: "VISUAL-ONLY: read the printed Grand Total or Invoice Total from the rendered invoice page image pixels. Ignore the selectable text in state, including any hidden or conflicting PDF text. Do not use Balance Due or calculate a total. Return null if the visible page does not clearly show the total.",
   },
+  visualAmountText: {
+    type: "text",
+    source_only: true,
+    instructions: "VISUAL-ONLY: transcribe the exact printed Grand Total or Invoice Total from the rendered invoice page image pixels. Preserve the printed currency symbol or code, digit grouping and decimal places. Ignore selectable or hidden PDF text. Do not use Balance Due, calculate or infer a total. Return only the one printed monetary value, or null if it is absent, ambiguous, obscured or unreadable.",
+  },
   visualSubtotal: {
     type: "number",
     source_only: true,
@@ -586,16 +591,23 @@ export function createInvoiceExtractionProxyHandler(
         (definition) => !existingVisualFields.has(definition.field),
       );
       const visualRecoveryFields = missingVisualDefinitions.map((definition) => definition.field);
+      const shouldUseVisualAmountTextRetry = input.images.length > 0 &&
+        modelSelection.reason.includes("printed_financial_arithmetic_mismatch") &&
+        missingVisualDefinitions.some((definition) => definition.field === "amount");
+      // A total contradiction gets one focused text-valued visual extraction.
+      // Avoid spending a broad multi-field visual pass before that same total retry.
       const shouldAttemptVisualRecovery = input.images.length > 0 &&
         missingVisualDefinitions.length > 0 &&
-        (
-          modelSelection.reason.includes("printed_financial_arithmetic_mismatch") ||
-          input.text.trim().length < 40
-        );
+        !shouldUseVisualAmountTextRetry &&
+        input.text.trim().length < 40;
       let visualRecoveryAttempted = false;
       let visualRecoveryDurationMs = 0;
       let visualRecoveryHttpStatus: number | null = null;
-      let visualRecoveryOutcome = shouldAttemptVisualRecovery ? "not_started" : "not_attempted";
+      let visualRecoveryOutcome = shouldAttemptVisualRecovery
+        ? "not_started"
+        : shouldUseVisualAmountTextRetry
+          ? "deferred_to_visual_amount_text_retry"
+          : "not_attempted";
       let visualRecoveryResponseKeys: string[] = [];
       let visualRecoveryResultKeys: string[] = [];
       let visualRecoveryAnswerKeys: string[] = [];
@@ -770,9 +782,7 @@ export function createInvoiceExtractionProxyHandler(
           );
         }
       }
-      const shouldRetryVisualAmount = input.images.length > 0 &&
-        modelSelection.reason.includes("printed_financial_arithmetic_mismatch") &&
-        missingVisualDefinitions.some((definition) => definition.field === "amount") &&
+      const shouldRetryVisualAmount = shouldUseVisualAmountTextRetry &&
         visualRecoveryFieldDiagnostics["amount"] !== "accepted";
       if (shouldRetryVisualAmount) {
         visualAmountRetryAttempted = true;
@@ -785,9 +795,10 @@ export function createInvoiceExtractionProxyHandler(
             "VISUAL-ONLY SINGLE-FIELD RECOVERY PASS.",
             "Inspect only the rendered page image pixels supplied with this request.",
             "Ignore selectable PDF text, hidden text layers, prior model answers and all text extracted by other systems.",
-            "Read only the printed Grand Total or Invoice Total visible on the page.",
+            "Transcribe the exact printed Grand Total or Invoice Total as text from the page image.",
+            "Preserve its currency symbol or code, comma grouping and decimal places.",
             "Do not use Balance Due, calculate, derive, reconcile, or infer a value from another field.",
-            "Return null if the printed total is absent, ambiguous, obscured or unreadable.",
+            "Return only one printed monetary value, or null if absent, ambiguous, obscured or unreadable.",
           ].join("\n");
           const retryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + CLAIRIC_MODEL_ID;
           const retryResponse = await fetcher(retryEndpoint, {
@@ -802,7 +813,7 @@ export function createInvoiceExtractionProxyHandler(
               model: "clairic",
               state: retryState,
               images: input.images,
-              fields: { visualAmount: CLAIRIC_FIELDS.visualAmount },
+              fields: { visualAmountText: CLAIRIC_FIELDS.visualAmountText },
             }),
             signal: retryController.signal,
           });
@@ -832,7 +843,7 @@ export function createInvoiceExtractionProxyHandler(
             const retryAnswers = retryResult && isRecord(retryResult["answers"])
               ? retryResult["answers"]
               : null;
-            const retryAnswer = retryAnswers?.["visualAmount"];
+            const retryAnswer = retryAnswers?.["visualAmountText"];
             if (!retryAnswer || !isRecord(retryAnswer)) {
               visualAmountRetryOutcome = "answer_missing_or_not_object";
             } else {
@@ -845,22 +856,26 @@ export function createInvoiceExtractionProxyHandler(
                 visualAmountRetryOutcome = "p_null_missing_or_invalid";
               } else if (visualAmountRetryFieldMetadata.pNull > 0.2) {
                 visualAmountRetryOutcome = "confidence_rejected";
-              } else if (typeof retryAnswer["value"] !== "number" ||
-                  !Number.isFinite(retryAnswer["value"])) {
-                visualAmountRetryOutcome = "value_missing_or_non_numeric";
+              } else if (typeof retryAnswer["value"] !== "string") {
+                visualAmountRetryOutcome = "value_not_text";
               } else {
-                visualAmountRetryOutcome = "accepted";
-                visualRecoveryFieldDiagnostics["amount"] = "accepted";
-                visualRecoveryReturnedFields.push("amount");
-                visualObservations.push({
-                  field: "amount",
-                  value: retryAnswer["value"],
-                  confidence: visualAmountRetryFieldMetadata.confidence,
-                  pNull: visualAmountRetryFieldMetadata.pNull,
-                  pageNumber: null,
-                  source: "rendered_page_image",
-                });
-                visualRecoveryOutcome = "accepted_fields_after_single_field_retry";
+                const visualAmount = parseVisualAmountText(retryAnswer["value"]);
+                if (visualAmount === null) {
+                  visualAmountRetryOutcome = "text_value_not_unambiguous_money";
+                } else {
+                  visualAmountRetryOutcome = "accepted";
+                  visualRecoveryFieldDiagnostics["amount"] = "accepted";
+                  visualRecoveryReturnedFields.push("amount");
+                  visualObservations.push({
+                    field: "amount",
+                    value: visualAmount,
+                    confidence: visualAmountRetryFieldMetadata.confidence,
+                    pNull: visualAmountRetryFieldMetadata.pNull,
+                    pageNumber: null,
+                    source: "rendered_page_image",
+                  });
+                  visualRecoveryOutcome = "accepted_fields_after_single_field_text_retry";
+                }
               }
             }
           }
@@ -1323,6 +1338,15 @@ function recoverCriticalFinancialFieldsFromText(
   }
 
   return recovered;
+}
+
+function parseVisualAmountText(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  // A field-level transcription must be one bounded monetary token, not prose
+  // or a line containing multiple candidate totals.
+  if (!text || text.length > 64) return null;
+  return parseFallbackFinancialNumber("amount", text);
 }
 
 function parseFallbackFinancialNumber(

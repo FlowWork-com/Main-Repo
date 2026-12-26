@@ -498,7 +498,7 @@ export function createInvoiceExtractionProxyHandler(
         );
       let visualRecoveryAttempted = false;
       let visualRecoveryDurationMs = 0;
-      let visualRecoveryReturnedFields: string[] = [];
+      const visualRecoveryReturnedFields: string[] = [];
       if (shouldAttemptVisualRecovery) {
         visualRecoveryAttempted = true;
         const visualRecoveryStartedAt = performance.now();

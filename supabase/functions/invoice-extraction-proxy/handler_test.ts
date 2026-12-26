@@ -399,8 +399,10 @@ Deno.test("routes printed subtotal-plus-tax contradictions to full Clairic and r
       "Subtotal INR 40,000.00",
       "GST (18%) INR 7,200.00",
       "Grand Total INR 42,700.00",
+      "Notes: Standard commercial invoice; delivery and service terms are agreed separately. ".repeat(6),
     ].join("\n"),
   };
+  if (conflictInput.text.length <= 250) throw new Error("Conflict-routing test must not enter the weak-selectable-text route.");
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
     const url = String(inputValue);

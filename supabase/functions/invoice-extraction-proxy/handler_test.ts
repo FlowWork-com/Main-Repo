@@ -149,6 +149,55 @@ Deno.test("prefers a high-confidence rendered-page total while preserving the vi
   });
 });
 
+Deno.test("runs bounded visual recovery for image-only scans when primary visual fields are missing", async () => {
+  const scannedInput = {
+    ...input,
+    text: "",
+  };
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const url = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url, body });
+    if (calls.length === 1) {
+      const envelope = clairicEnvelope(String(body.state));
+      envelope.result.truncated = false;
+      return Response.json(envelope);
+    }
+    return Response.json({
+      result: {
+        truncated: false,
+        answers: {
+          visualAmount: scalarAnswer("number", 1200),
+        },
+      },
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-flowwork-invoice-proxy-token": token,
+    },
+    body: JSON.stringify(scannedInput),
+  }));
+
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(calls.length, 2);
+  assertEquals(calls[1]?.body.state, [
+    "VISUAL-ONLY RECOVERY PASS.",
+    "Inspect only the rendered page image pixels supplied with this request.",
+    "Ignore selectable PDF text, hidden text layers, prior model answers and all text extracted by other systems.",
+    "Read only the printed financial values represented by the requested visual fields.",
+    "Never calculate, derive, reconcile, or infer a value from another field.",
+    "Return null for every absent, ambiguous, obscured or unreadable value.",
+  ].join("\n"));
+  assertEquals(result.amount, 1200);
+  assertEquals(result.visualObservations.some((item: Record<string, unknown>) => item.field === "amount"), true);
+});
+
 Deno.test("does not create visual observations without supplied page images", async () => {
   const textOnlyInput = { ...input, images: [] };
   const fetcher: typeof fetch = async (_inputValue, init) => {
@@ -340,6 +389,95 @@ Deno.test("normalizes numeric fallback strings and rejects prose when source tex
   assertEquals(calls.length, 2);
   assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
   assertEquals(calls[1]?.body.max_tokens, 512);
+});
+
+Deno.test("routes printed subtotal-plus-tax contradictions to full Clairic and retries missing visuals using images only", async () => {
+  const conflictInput = {
+    ...input,
+    text: [
+      "Invoice # 204",
+      "Subtotal INR 40,000.00",
+      "GST (18%) INR 7,200.00",
+      "Grand Total INR 42,700.00",
+      "Notes: Standard commercial invoice; delivery and service terms are agreed separately. ".repeat(6),
+    ].join("\n"),
+  };
+  if (conflictInput.text.length <= 250) throw new Error("Conflict-routing test must not enter the weak-selectable-text route.");
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    const url = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url, body });
+
+    if (calls.length === 1) {
+      const envelope = clairicEnvelope(String(body.state));
+      const answers = envelope.result.answers as Record<string, unknown>;
+      answers["amount"] = scalarAnswer("number", 42700);
+      answers["subtotal"] = scalarAnswer("number", 40000);
+      answers["gstAmount"] = scalarAnswer("number", 7200);
+      answers["visualQuantity"] = scalarAnswer("number", 5);
+      return Response.json(envelope);
+    }
+
+    return Response.json({
+      result: {
+        truncated: false,
+        answers: {
+          visualUnitRate: scalarAnswer("number", 8000),
+          visualAmount: scalarAnswer("number", 47200),
+          visualSubtotal: scalarAnswer("number", 40000),
+          visualGstAmount: scalarAnswer("number", 7200),
+        },
+      },
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-flowwork-invoice-proxy-token": token,
+    },
+    body: JSON.stringify(conflictInput),
+  }));
+
+  assertEquals(response.status, 200);
+  const result = await response.json();
+  assertEquals(calls.length, 2);
+  assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
+  assertEquals(calls[0]?.body.model, "clairic");
+  assertStringIncludes(calls[1]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
+  assertEquals(calls[1]?.body.model, "clairic");
+  assertEquals(
+    String(calls[1]?.body.state),
+    [
+      "VISUAL-ONLY RECOVERY PASS.",
+      "Inspect only the rendered page image pixels supplied with this request.",
+      "Ignore selectable PDF text, hidden text layers, prior model answers and all text extracted by other systems.",
+      "Read only the printed financial values represented by the requested visual fields.",
+      "Never calculate, derive, reconcile, or infer a value from another field.",
+      "Return null for every absent, ambiguous, obscured or unreadable value.",
+    ].join("\n"),
+  );
+  assertEquals(calls[1]?.body.images, conflictInput.images);
+  const requestedVisualFields = Object.keys(calls[1]?.body.fields as Record<string, unknown>);
+  assertEquals(requestedVisualFields, [
+    "visualUnitRate",
+    "visualAmount",
+    "visualSubtotal",
+    "visualGstAmount",
+  ]);
+  assertEquals(result.amount, 47200);
+  assertEquals(result.subtotal, 40000);
+  assertEquals(result.gstAmount, 7200);
+  assertEquals(
+    result.visualObservations.find((item: Record<string, unknown>) => item.field === "amount")?.value,
+    47200,
+  );
+  assertEquals(
+    result.visualObservations.find((item: Record<string, unknown>) => item.field === "unitRate")?.value,
+    8000,
+  );
 });
 
 Deno.test("routes clear single-document invoices to Flash even with the legacy model configuration", async () => {

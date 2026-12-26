@@ -712,7 +712,9 @@ Deno.test("captures safe Clairic decoder diagnostics and retries only a conflict
   const completion = telemetry.find((event) => event.event === "invoice_extraction_completed");
   assertEquals(completion?.visualRecoveryProviderErrorCodes, ["model_decode_rejected"]);
   assertEquals(completion?.visualRecoveryProviderMessageCategories, ["decoder_failure", "invalid_answer"]);
-  assertEquals(completion?.visualRecoveryFieldMetadata.amount, {
+  const fieldMetadata = completion?.visualRecoveryFieldMetadata as
+    Record<string, unknown> | undefined;
+  assertEquals(fieldMetadata?.["amount"], {
     valid: false,
     complete: false,
     confidence: 0.999,

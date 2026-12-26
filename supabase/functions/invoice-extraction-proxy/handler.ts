@@ -714,9 +714,6 @@ export function createInvoiceExtractionProxyHandler(
                 }
                 const answerMetadata = readSafeClairicAnswerDiagnostics(answer);
                 visualRecoveryFieldMetadata[definition.field] = answerMetadata;
-                if (answerMetadata.pNull !== null) {
-                  visualRecoveryFieldPNull[definition.field] = answerMetadata.pNull;
-                }
                 if (answer["valid"] === false) {
                   visualRecoveryFieldDiagnostics[definition.field] = "answer_invalid";
                   continue;
@@ -840,9 +837,6 @@ export function createInvoiceExtractionProxyHandler(
               visualAmountRetryOutcome = "answer_missing_or_not_object";
             } else {
               visualAmountRetryFieldMetadata = readSafeClairicAnswerDiagnostics(retryAnswer);
-              if (visualAmountRetryFieldMetadata.pNull !== null) {
-                visualRecoveryFieldPNull["amount_retry"] = visualAmountRetryFieldMetadata.pNull;
-              }
               if (retryAnswer["valid"] === false) {
                 visualAmountRetryOutcome = "answer_invalid";
               } else if (retryAnswer["complete"] === false) {

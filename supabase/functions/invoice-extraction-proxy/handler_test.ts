@@ -391,7 +391,7 @@ Deno.test("normalizes numeric fallback strings and rejects prose when source tex
   assertEquals(calls[1]?.body.max_tokens, 512);
 });
 
-Deno.test("routes printed subtotal-plus-tax contradictions to full Clairic and retries missing visuals using images only", async () => {
+Deno.test("routes printed subtotal-plus-tax contradictions through one image-only visual total transcription", async () => {
   const conflictInput = {
     ...input,
     text: [
@@ -404,6 +404,7 @@ Deno.test("routes printed subtotal-plus-tax contradictions to full Clairic and r
   };
   if (conflictInput.text.length <= 250) throw new Error("Conflict-routing test must not enter the weak-selectable-text route.");
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const telemetry: Record<string, unknown>[] = [];
   const fetcher: typeof fetch = async (inputValue, init) => {
     const url = String(inputValue);
     const body = JSON.parse(String(init?.body));
@@ -420,18 +421,18 @@ Deno.test("routes printed subtotal-plus-tax contradictions to full Clairic and r
     }
 
     return Response.json({
-      result: {
-        truncated: false,
-        answers: {
-          visualUnitRate: scalarAnswer("number", 8000),
-          visualAmount: scalarAnswer("number", 47200),
-          visualSubtotal: scalarAnswer("number", 40000),
-          visualGstAmount: scalarAnswer("number", 7200),
-        },
-      },
+      choices: [{
+        finish_reason: "stop",
+        message: { content: JSON.stringify({ visualAmount: "₹47,200.00" }) },
+      }],
     });
   };
-  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    undefined,
+    (event) => telemetry.push({ ...event }),
+  );
   const response = await handler(new Request("https://proxy.test/", {
     method: "POST",
     headers: {
@@ -445,51 +446,53 @@ Deno.test("routes printed subtotal-plus-tax contradictions to full Clairic and r
   const result = await response.json();
   assertEquals(calls.length, 2);
   assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
-  assertEquals(calls[0]?.body.model, "clairic");
-  assertStringIncludes(calls[1]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
-  assertEquals(calls[1]?.body.model, "clairic");
+  assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
+  assertEquals(calls[1]?.body.model, "@cf/meta/llama-4-scout-17b-16e-instruct");
+  assertEquals(calls[1]?.body.max_tokens, 160);
+  const messages = calls[1]?.body.messages as Array<{
+    role: string;
+    content: Array<{ type: string; text?: string; image_url?: { url: string } }>;
+  }>;
+  const userParts = messages?.find((message) => message.role === "user")?.content ?? [];
+  const retryPrompt = userParts.find((part) => part.type === "text")?.text ?? "";
+  assertStringIncludes(retryPrompt, "VISUAL-ONLY SINGLE-FIELD INVOICE OCR");
+  assertEquals(retryPrompt.includes("42,700"), false);
+  assertEquals(retryPrompt.includes("Document text"), false);
+  assertEquals(userParts.some((part) => part.type === "image_url"), true);
   assertEquals(
-    String(calls[1]?.body.state),
-    [
-      "VISUAL-ONLY RECOVERY PASS.",
-      "Inspect only the rendered page image pixels supplied with this request.",
-      "Ignore selectable PDF text, hidden text layers, prior model answers and all text extracted by other systems.",
-      "Read only the printed financial values represented by the requested visual fields.",
-      "Never calculate, derive, reconcile, or infer a value from another field.",
-      "Return null for every absent, ambiguous, obscured or unreadable value.",
-    ].join("\n"),
+    userParts.find((part) => part.type === "image_url")?.image_url?.url,
+    input.images[0],
   );
-  assertEquals(calls[1]?.body.images, conflictInput.images);
-  const requestedVisualFields = Object.keys(calls[1]?.body.fields as Record<string, unknown>);
-  assertEquals(requestedVisualFields, [
-    "visualUnitRate",
-    "visualAmount",
-    "visualSubtotal",
-    "visualGstAmount",
-  ]);
-  assertEquals(result.amount, 47200);
-  assertEquals(result.subtotal, 40000);
-  assertEquals(result.gstAmount, 7200);
-  assertEquals(
-    result.visualObservations.find((item: Record<string, unknown>) => item.field === "amount")?.value,
-    47200,
+
+  // The image transcription remains unverified evidence and cannot overwrite
+  // the selectable-text extraction candidate.
+  assertEquals(result.amount, 42700);
+  const visualAmount = result.visualObservations.find(
+    (item: Record<string, unknown>) => item.field === "amount",
   );
-  assertEquals(
-    result.visualObservations.find((item: Record<string, unknown>) => item.field === "unitRate")?.value,
-    8000,
-  );
+  assertEquals(visualAmount?.value, 47200);
+  assertEquals(visualAmount?.source, "rendered_page_image");
+  assertEquals(visualAmount?.confidence, null);
+  assertEquals(visualAmount?.pNull, null);
+
+  const completion = telemetry.find((event) => event.event === "invoice_extraction_completed");
+  assertEquals(completion?.visualRecoveryAttempted, false);
+  assertEquals(completion?.visualRecoveryOutcome, "captured_unverified_observation_after_single_field_vision_retry");
+  assertEquals(completion?.visualAmountRetryAttempted, true);
+  assertEquals(completion?.visualAmountRetryModel, "@cf/meta/llama-4-scout-17b-16e-instruct");
+  assertEquals(completion?.visualAmountRetryHttpStatus, 200);
+  assertEquals(completion?.visualAmountRetryOutcome, "observation_captured_unverified");
+  assertEquals(completion?.visualAmountRetryTruncated, false);
+  assertEquals(completion?.visualRecoveryReturnedFields, ["amount"]);
+  assertEquals(completion?.visualRecoveryFieldDiagnostics, { amount: "unverified_visual_observation" });
+  assertEquals(JSON.stringify(completion).includes("47,200"), false);
+  assertEquals(JSON.stringify(completion).includes("47200"), false);
 });
 
 Deno.test("accepts the documented top-level Clairic answers shape during visual recovery", async () => {
   const conflictInput = {
     ...input,
-    text: [
-      "Invoice # 204",
-      "Subtotal INR 40,000.00",
-      "GST (18%) INR 7,200.00",
-      "Grand Total INR 42,700.00",
-      "Notes: Standard commercial invoice; delivery and service terms are agreed separately. ".repeat(6),
-    ].join("\n"),
+    text: "Image-only invoice recovery.",
   };
   const calls: string[] = [];
   const telemetry: Record<string, unknown>[] = [];
@@ -551,13 +554,7 @@ Deno.test("accepts the documented top-level Clairic answers shape during visual 
 Deno.test("records per-field visual recovery rejection reasons without logging extracted values", async () => {
   const conflictInput = {
     ...input,
-    text: [
-      "Invoice # 204",
-      "Subtotal INR 40,000.00",
-      "GST (18%) INR 7,200.00",
-      "Grand Total INR 42,700.00",
-      "Notes: Standard commercial invoice; delivery and service terms are agreed separately. ".repeat(6),
-    ].join("\n"),
+    text: "Image-only invoice recovery.",
   };
   const telemetry: Record<string, unknown>[] = [];
   let calls = 0;
@@ -616,7 +613,7 @@ Deno.test("records per-field visual recovery rejection reasons without logging e
 });
 
 
-Deno.test("captures safe Clairic decoder diagnostics and retries only a conflicted visual grand total", async () => {
+Deno.test("rejects ambiguous generated visual totals and preserves the selectable-text amount", async () => {
   const conflictInput = {
     ...input,
     text: [
@@ -641,46 +638,11 @@ Deno.test("captures safe Clairic decoder diagnostics and retries only a conflict
       answers["visualQuantity"] = scalarAnswer("number", 5);
       return Response.json(envelope);
     }
-    if (calls.length === 2) {
-      return Response.json({
-        success: true,
-        errors: [{ code: "MODEL_DECODE_REJECTED" }],
-        messages: ["Decoder marked visual answer invalid for source value 47,200."],
-        result: {
-          model: "clairic-27b",
-          truncated: true,
-          answers: {
-            visualUnitRate: scalarAnswer("number", 8000),
-            visualAmount: {
-              ...scalarAnswer("number", 47200),
-              valid: false,
-              complete: false,
-              failure_reason: "invalid_image_evidence",
-              decoder: { type: "number", code: "no_visual_match", tokens: [47, 200] },
-            },
-            visualSubtotal: scalarAnswer("number", 40000),
-            visualGstAmount: scalarAnswer("number", 7200),
-          },
-          usage: { passes: 1 },
-        },
-      });
-    }
     return Response.json({
-      success: true,
-      result: {
-        model: "clairic-27b",
-        truncated: false,
-        answers: {
-          visualAmount: {
-            ...scalarAnswer("number", 47200),
-            valid: true,
-            complete: true,
-            confidence: 0.999,
-            p_null: 0.001,
-          },
-        },
-        usage: { passes: 1 },
-      },
+      choices: [{
+        finish_reason: "stop",
+        message: { content: JSON.stringify({ visualAmount: "₹47,200 / ₹42,700" }) },
+      }],
     });
   };
   const handler = createInvoiceExtractionProxyHandler(
@@ -700,36 +662,20 @@ Deno.test("captures safe Clairic decoder diagnostics and retries only a conflict
 
   assertEquals(response.status, 200);
   const result = await response.json();
-  assertEquals(calls.length, 3);
-  assertEquals(Object.keys(calls[2]?.body.fields as Record<string, unknown>), ["visualAmount"]);
-  assertEquals(calls[2]?.body.images, input.images);
-  assertStringIncludes(String(calls[2]?.body.state), "SINGLE-FIELD");
-  assertEquals(result.amount, 47200);
+  assertEquals(calls.length, 2);
+  assertEquals(result.amount, 42700);
   assertEquals(
-    result.visualObservations.find((item: Record<string, unknown>) => item.field === "amount")?.value,
-    47200,
+    result.visualObservations.some((item: Record<string, unknown>) => item.field === "amount"),
+    false,
   );
   const completion = telemetry.find((event) => event.event === "invoice_extraction_completed");
-  assertEquals(completion?.visualRecoveryProviderErrorCodes, ["model_decode_rejected"]);
-  assertEquals(completion?.visualRecoveryProviderMessageCategories, ["decoder_failure", "invalid_answer"]);
-  const fieldMetadata = completion?.visualRecoveryFieldMetadata as
-    Record<string, unknown> | undefined;
-  assertEquals(fieldMetadata?.["amount"], {
-    valid: false,
-    complete: false,
-    confidence: 0.999,
-    pNull: 0.001,
-    failureReason: "invalid_image_evidence",
-    decoderType: "number",
-    decoderCode: "no_visual_match",
-    decoderKeys: ["code", "tokens", "type"],
-  });
   assertEquals(completion?.visualAmountRetryAttempted, true);
-  assertEquals(completion?.visualAmountRetryOutcome, "accepted");
-  assertEquals(completion?.visualAmountRetryPasses, 1);
+  assertEquals(completion?.visualAmountRetryModel, "@cf/meta/llama-4-scout-17b-16e-instruct");
+  assertEquals(completion?.visualAmountRetryOutcome, "text_value_not_unambiguous_money");
+  assertEquals(completion?.visualAmountRetryHttpStatus, 200);
+  assertEquals(completion?.visualRecoveryReturnedFields, []);
   assertEquals(JSON.stringify(completion).includes("47,200"), false);
   assertEquals(JSON.stringify(completion).includes("47200"), false);
-  assertEquals(JSON.stringify(completion).includes('"tokens":[47,200]'), false);
 });
 
 Deno.test("routes clear single-document invoices to Flash even with the legacy model configuration", async () => {

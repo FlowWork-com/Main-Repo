@@ -1111,7 +1111,7 @@ Deno.test("returns a blocked quota response when 3036 occurs during a financial 
   let calls = 0;
   const recoveryInput = {
     ...input,
-    text: "Invoice # 123\\nDescription: Office stationery\\nQty 2\\nUnit Rate 400",
+    text: "Invoice # 123\\nDescription: Office stationery\\nQty 2\\nUnit Rate",
   };
   const fetcher: typeof fetch = async (_inputValue, init) => {
     calls += 1;
@@ -1154,7 +1154,7 @@ Deno.test("stops recovery and fallback calls when a secondary Cloudflare request
   let calls = 0;
   const recoveryInput = {
     ...input,
-    text: "Invoice # 123\\nDescription: Office stationery\\nQty 2\\nUnit Rate 400",
+    text: "Invoice # 123\\nDescription: Office stationery\\nQty 2\\nUnit Rate",
   };
   const fetcher: typeof fetch = async (_inputValue, init) => {
     calls += 1;

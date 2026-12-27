@@ -1142,7 +1142,7 @@ Deno.test("returns a blocked quota response when 3036 occurs during a financial 
     body: JSON.stringify(recoveryInput),
   }));
   const body = await response.json();
-  assertEquals(response.status, 429);
+  assertEquals(response.status, 429, JSON.stringify({ calls, telemetry }));
   assertEquals(body.error, "PROVIDER_DAILY_QUOTA_EXHAUSTED");
   assertEquals(body.providerCode, 3036);
   assertEquals(calls, 2);
@@ -1185,7 +1185,7 @@ Deno.test("stops recovery and fallback calls when a secondary Cloudflare request
     body: JSON.stringify(recoveryInput),
   }));
   const body = await response.json();
-  assertEquals(response.status, 502);
+  assertEquals(response.status, 502, JSON.stringify({ calls, telemetry }));
   assertEquals(body.error, "PROVIDER_UNAUTHORIZED");
   assertEquals(body.providerFailureClass, "authentication_or_permission");
   assertEquals(body.retryable, false);

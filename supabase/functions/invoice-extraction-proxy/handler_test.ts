@@ -1118,6 +1118,7 @@ Deno.test("returns a blocked quota response when 3036 occurs during a financial 
     if (calls === 1) {
       const requestBody = JSON.parse(String(init?.body));
       const envelope = clairicEnvelope(String(requestBody.state));
+      envelope.result.truncated = false;
       (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["complete"] = false;
       return Response.json(envelope);
     }

@@ -1211,6 +1211,29 @@ Deno.test("does not loop on a persistent Cloudflare 3040 capacity response", asy
   assertEquals(calls, 2);
 });
 
+Deno.test("does not retry 3040 when Retry-After exceeds the bounded window", async () => {
+  let calls = 0;
+  const fetcher: typeof fetch = async () => {
+    calls += 1;
+    return Response.json({
+      success: false,
+      errors: [{ code: 3040, message: "temporary capacity" }],
+    }, { status: 429, headers: { "retry-after": "3" } });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+  const body = await response.json();
+  assertEquals(response.status, 429);
+  assertEquals(body.error, "PROVIDER_TRANSIENT_CAPACITY");
+  assertEquals(body.providerCode, 3040);
+  assertEquals(body.retryable, false);
+  assertEquals(calls, 1);
+});
+
 Deno.test("keeps an unclassified 429 conservative and does not retry", async () => {
   let calls = 0;
   const fetcher: typeof fetch = async () => {

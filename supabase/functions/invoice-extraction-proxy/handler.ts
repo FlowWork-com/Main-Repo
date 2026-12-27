@@ -598,9 +598,9 @@ export function createInvoiceExtractionProxyHandler(
 
       // One retry is shared across the entire extraction request, not each
       // recovery stage. Respect Retry-After only within the two-second ceiling.
+      transientCapacityRetryUsed = true;
       const retryDelayMs = boundedRetryAfterMs(firstAttempt.response.headers);
       if (retryDelayMs === null) return firstAttempt;
-      transientCapacityRetryUsed = true;
       if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
       return await invoke(2);
     };

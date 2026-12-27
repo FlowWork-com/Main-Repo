@@ -1106,6 +1106,45 @@ Deno.test("classifies Cloudflare 3036 daily quota exhaustion without retry or sa
   assertEquals(serialized.includes(environment.FLOWWORK_INVOICE_API_KEY), false);
 });
 
+Deno.test("returns a blocked quota response when 3036 occurs during a financial recovery call", async () => {
+  const telemetry: Record<string, unknown>[] = [];
+  let calls = 0;
+  const recoveryInput = {
+    ...input,
+    text: "Invoice # 123\\nDescription: Office stationery\\nQty 2\\nUnit Rate 400",
+  };
+  const fetcher: typeof fetch = async (_inputValue, init) => {
+    calls += 1;
+    if (calls === 1) {
+      const requestBody = JSON.parse(String(init?.body));
+      const envelope = clairicEnvelope(String(requestBody.state));
+      (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["complete"] = false;
+      return Response.json(envelope);
+    }
+    return Response.json({
+      success: false,
+      errors: [{ code: 3036, message: "daily quota exhausted" }],
+    }, { status: 429 });
+  };
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    undefined,
+    (entry) => telemetry.push({ ...entry }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(recoveryInput),
+  }));
+  const body = await response.json();
+  assertEquals(response.status, 429);
+  assertEquals(body.error, "PROVIDER_DAILY_QUOTA_EXHAUSTED");
+  assertEquals(body.providerCode, 3036);
+  assertEquals(calls, 2);
+  assertEquals(telemetry.some((event) => event.callRole === "llama_fallback" || event.callRole === "financial_fallback"), false);
+});
+
 Deno.test("retries Cloudflare 3040 temporary capacity once and records safe usage counters", async () => {
   const telemetry: Record<string, unknown>[] = [];
   let calls = 0;

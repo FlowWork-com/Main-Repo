@@ -523,6 +523,7 @@ export function createInvoiceExtractionProxyHandler(
     });
 
     let dailyQuotaExhausted = false;
+    let dailyQuotaProviderCode: number | null = null;
     let transientCapacityRetryUsed = false;
     const requestModel = async (
       url: string,
@@ -583,7 +584,10 @@ export function createInvoiceExtractionProxyHandler(
           });
         } catch { /* safe telemetry must never interrupt extraction */ }
 
-        if (failureClass === "daily_quota_exhausted") dailyQuotaExhausted = true;
+        if (failureClass === "daily_quota_exhausted") {
+          dailyQuotaExhausted = true;
+          dailyQuotaProviderCode = providerCode;
+        }
         return { response: providerResponse, providerCode, failureClass };
       };
 
@@ -647,8 +651,9 @@ export function createInvoiceExtractionProxyHandler(
       stage = "provider_request";
       try {
         let legacyResponse: Response;
+        let fallbackCall: ProviderCallResult;
         try {
-          const fallbackCall = await requestModel(
+          fallbackCall = await requestModel(
             BASE_URL + "/accounts/" + accountId + "/ai/v1/chat/completions",
             {
               method: "POST",
@@ -1311,6 +1316,16 @@ export function createInvoiceExtractionProxyHandler(
         }
       }
 
+      if (dailyQuotaExhausted) {
+        stage = "provider_response";
+        httpStatus = 429;
+        return fail(429, "PROVIDER_DAILY_QUOTA_EXHAUSTED", {
+          ...(dailyQuotaProviderCode === null ? {} : { providerCode: dailyQuotaProviderCode }),
+          providerFailureClass: "daily_quota_exhausted",
+          retryable: false,
+        });
+      }
+
       const proxyDurationMs = Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10);
       try {
         telemetry({
@@ -1704,7 +1719,7 @@ function readCloudflareProviderCode(value: unknown): number | null {
     const rawCode = error["code"];
     const code = typeof rawCode === "number"
       ? rawCode
-      : typeof rawCode === "string" && /^\\d{1,8}$/.test(rawCode)
+      : typeof rawCode === "string" && /^\d{1,8}$/.test(rawCode)
         ? Number(rawCode)
         : null;
     if (code !== null && Number.isSafeInteger(code) && code > 0 && code <= 99_999_999) {
@@ -1730,7 +1745,7 @@ function boundedRetryAfterMs(headers: Headers): number | null {
   if (retryAfter === null) return 250;
   const trimmed = retryAfter.trim();
   if (!trimmed) return null;
-  const seconds = /^\\d+(?:\\.\\d+)?$/.test(trimmed) ? Number(trimmed) : null;
+  const seconds = /^\d+(?:\.\d+)?$/.test(trimmed) ? Number(trimmed) : null;
   const delayMs = seconds === null ? Date.parse(trimmed) - Date.now() : seconds * 1_000;
   if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > 2_000) return null;
   return Math.ceil(delayMs);

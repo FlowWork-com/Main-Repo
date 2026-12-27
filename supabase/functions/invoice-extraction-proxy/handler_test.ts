@@ -1119,7 +1119,10 @@ Deno.test("returns a blocked quota response when 3036 occurs during a financial 
       const requestBody = JSON.parse(String(init?.body));
       const envelope = clairicEnvelope(String(requestBody.state));
       envelope.result.truncated = false;
-      (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["complete"] = false;
+      const unitRate = envelope.result.answers.unitRate as unknown as Record<string, unknown>;
+      unitRate["p_null"] = 1;
+      unitRate["confidence"] = 0;
+      unitRate["value"] = null;
       return Response.json(envelope);
     }
     return Response.json({
@@ -1159,7 +1162,10 @@ Deno.test("stops recovery and fallback calls when a secondary Cloudflare request
       const requestBody = JSON.parse(String(init?.body));
       const envelope = clairicEnvelope(String(requestBody.state));
       envelope.result.truncated = false;
-      (envelope.result.answers.unitRate as unknown as Record<string, unknown>)["complete"] = false;
+      const unitRate = envelope.result.answers.unitRate as unknown as Record<string, unknown>;
+      unitRate["p_null"] = 1;
+      unitRate["confidence"] = 0;
+      unitRate["value"] = null;
       return Response.json(envelope);
     }
     return Response.json({

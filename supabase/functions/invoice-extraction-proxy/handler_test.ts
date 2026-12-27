@@ -741,6 +741,101 @@ Deno.test("does not mistake tax and totals summary rows for multiple invoice ite
   assertEquals(completion?.modelSelectionReason, "clear_single_document");
 });
 
+Deno.test("routes verbose single-page invoices to Flash before guarded financial promotion", async () => {
+  const verboseSinglePage = {
+    ...simpleInput,
+    images: input.images,
+    text: simpleInput.text + " Routine administrative note. ".repeat(220),
+  };
+  if (verboseSinglePage.text.length <= 5_000) {
+    throw new Error("The verbose single-page fixture must exceed the long-text routing threshold.");
+  }
+  let capturedUrl = "";
+  let capturedBody: Record<string, unknown> = {};
+  const telemetry: Record<string, unknown>[] = [];
+  const fetcher: typeof fetch = async (inputValue, init) => {
+    capturedUrl = String(inputValue);
+    capturedBody = JSON.parse(String(init?.body));
+    return Response.json(clairicEnvelope(String(capturedBody.state)));
+  };
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    undefined,
+    (entry) => telemetry.push({ ...entry }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(verboseSinglePage),
+  }));
+
+  assertEquals(response.status, 200);
+  assertStringIncludes(capturedUrl, "/ai/run/@cf/cloudflare/clairic-flash");
+  assertEquals(capturedBody.model, "clairic-flash");
+  assertEquals(response.headers.get("x-flowwork-ocr-model-route"), "fast");
+  const completion = telemetry.find((event) => event.event === "invoice_extraction_completed");
+  assertEquals(completion?.modelSelectionReason, "single_page_verbose_text");
+  assertEquals(completion?.recoveryAttempted, false);
+});
+
+Deno.test("keeps the full Clairic route for verbose text spanning multiple PDF pages", async () => {
+  const verboseMultiPage = {
+    ...simpleInput,
+    images: [input.images[0] as string],
+    text: [
+      "--- PDF PAGE 1 ---",
+      simpleInput.text + " Administrative page-one detail. ".repeat(120),
+      "--- PDF PAGE 2 ---",
+      "Continuation of invoice terms and item notes. ".repeat(120),
+    ].join("\n"),
+  };
+  if (verboseMultiPage.text.length <= 5_000) {
+    throw new Error("The verbose multi-page fixture must exceed the long-text routing threshold.");
+  }
+  let capturedUrl = "";
+  const handler = createInvoiceExtractionProxyHandler(environment, async (inputValue, init) => {
+    capturedUrl = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    return Response.json(clairicEnvelope(String(body.state)));
+  });
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(verboseMultiPage),
+  }));
+
+  assertEquals(response.status, 200);
+  assertStringIncludes(capturedUrl, "/ai/run/@cf/cloudflare/clairic");
+  assertEquals(response.headers.get("x-flowwork-ocr-model-route"), "full");
+});
+
+Deno.test("keeps the full Clairic route for long text without page-image evidence", async () => {
+  const verboseTextOnly = {
+    ...simpleInput,
+    images: [],
+    text: simpleInput.text + " Extended source notes. ".repeat(240),
+  };
+  if (verboseTextOnly.text.length <= 5_000) {
+    throw new Error("The text-only fixture must exceed the long-text routing threshold.");
+  }
+  let capturedUrl = "";
+  const handler = createInvoiceExtractionProxyHandler(environment, async (inputValue, init) => {
+    capturedUrl = String(inputValue);
+    const body = JSON.parse(String(init?.body));
+    return Response.json(clairicEnvelope(String(body.state)));
+  });
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(verboseTextOnly),
+  }));
+
+  assertEquals(response.status, 200);
+  assertStringIncludes(capturedUrl, "/ai/run/@cf/cloudflare/clairic");
+  assertEquals(response.headers.get("x-flowwork-ocr-model-route"), "full");
+});
+
 Deno.test("keeps the full Clairic route for four actual labelled invoice item rows", async () => {
   const multiItemInvoice = {
     ...input,

@@ -191,6 +191,16 @@ function hasPrintedFinancialArithmeticMismatch(text: string): boolean {
   return Math.abs(subtotal + tax - total) > 0.01;
 }
 
+/**
+ * A single selected image can still represent one searchable PDF page.
+ * Keep long text as a full-model signal when the text explicitly contains
+ * multiple PDF page blocks, even if only one sparse page image was selected.
+ */
+function hasMultiplePdfPageTextBlocks(text: string): boolean {
+  const pageBlocks = text.match(/^---\s*PDF\s+PAGE\s+\d+\s*---$/gim);
+  return (pageBlocks?.length ?? 0) > 1;
+}
+
 function selectInvoiceModel(
   input: Pick<ExtractInput, "text" | "images">,
 ): InvoiceModelSelection {
@@ -199,8 +209,13 @@ function selectInvoiceModel(
   const complexitySignals: string[] = [];
 
   if (input.images.length > 1) complexitySignals.push("multiple_visual_pages");
-  if (text.length > 5_000) complexitySignals.push("long_document_text");
-  if (input.images.length > 0 && text.length < 250) complexitySignals.push("weak_selectable_text");
+  const singleVisualPage = input.images.length === 1 && !hasMultiplePdfPageTextBlocks(text);
+  if (text.length > 5_000 && !singleVisualPage) {
+    complexitySignals.push("long_document_text");
+  }
+  if (input.images.length > 0 && text.length < 250) {
+    complexitySignals.push("weak_selectable_text");
+  }
   if (hasPrintedFinancialArithmeticMismatch(text)) {
     complexitySignals.push("printed_financial_arithmetic_mismatch");
   }
@@ -235,7 +250,7 @@ function selectInvoiceModel(
     modelId: CLAIRIC_FLASH_MODEL_ID,
     modelName: "clairic-flash",
     route: "fast",
-    reason: "clear_single_document",
+    reason: text.length > 5_000 ? "single_page_verbose_text" : "clear_single_document",
   };
 }
 

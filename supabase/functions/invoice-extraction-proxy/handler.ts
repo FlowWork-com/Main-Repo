@@ -117,6 +117,33 @@ const REQUEST_TIMEOUT_MS = 55_000;
 const CRITICAL_FINANCIAL_FIELDS = ["quantity", "unitRate", "amount", "subtotal", "gstAmount"] as const;
 type CriticalFinancialField = typeof CRITICAL_FINANCIAL_FIELDS[number];
 
+type ProviderFailureClass =
+  | "daily_quota_exhausted"
+  | "transient_capacity"
+  | "rate_limit_unclassified"
+  | "authentication_or_permission"
+  | "provider_error";
+
+type SafeProviderFailure = {
+  readonly providerCode?: number;
+  readonly providerFailureClass: ProviderFailureClass;
+  readonly retryable: boolean;
+};
+
+type ProviderCallRole =
+  | "primary"
+  | "financial_recovery"
+  | "visual_recovery"
+  | "visual_amount_retry"
+  | "llama_fallback"
+  | "financial_fallback";
+
+type ProviderCallResult = {
+  readonly response: Response;
+  readonly providerCode: number | null;
+  readonly failureClass: ProviderFailureClass | null;
+};
+
 type SafeFailure = {
   readonly event: "invoice_extraction_proxy_failure";
   readonly provider: typeof PROVIDER;
@@ -124,6 +151,9 @@ type SafeFailure = {
   readonly stage: "configuration" | "authentication" | "request_validation" | "provider_request" | "provider_response";
   readonly code: string;
   readonly httpStatus?: number;
+  readonly providerCode?: number;
+  readonly providerFailureClass?: ProviderFailureClass;
+  readonly retryable?: boolean;
   readonly durationMs: number;
 };
 
@@ -396,7 +426,14 @@ export function createInvoiceExtractionProxyHandler(
     let stage: SafeFailure["stage"] = "configuration";
     let httpStatus: number | undefined;
 
-    const fail = (status: number, code: string) => {
+    const fail = (status: number, code: string, providerFailure?: SafeProviderFailure) => {
+      const safeProviderDetails = providerFailure
+        ? {
+            ...(providerFailure.providerCode === undefined ? {} : { providerCode: providerFailure.providerCode }),
+            providerFailureClass: providerFailure.providerFailureClass,
+            retryable: providerFailure.retryable,
+          }
+        : {};
       const entry: SafeFailure = {
         event: "invoice_extraction_proxy_failure",
         provider: PROVIDER,
@@ -404,10 +441,11 @@ export function createInvoiceExtractionProxyHandler(
         stage,
         code,
         ...(httpStatus === undefined ? {} : { httpStatus }),
+        ...safeProviderDetails,
         durationMs: Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10),
       };
       try { logger(entry); } catch { /* logging must not mask the safe response */ }
-      return json({ error: code, diagnosticId }, status);
+      return json({ error: code, diagnosticId, ...safeProviderDetails }, status);
     };
 
     if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
@@ -484,6 +522,116 @@ export function createInvoiceExtractionProxyHandler(
       "x-flowwork-ocr-llama-fallback-duration-ms": safeDurationHeader(llamaFallbackDurationMs),
     });
 
+    let dailyQuotaExhausted = false;
+    let dailyQuotaProviderCode: number | null = null;
+    let providerAuthFailure: ProviderCallResult | null = null;
+    let transientCapacityRetryUsed = false;
+    const requestModel = async (
+      url: string,
+      init: RequestInit,
+      model: string,
+      callRole: ProviderCallRole,
+    ): Promise<ProviderCallResult> => {
+      const invoke = async (attempt: 1 | 2): Promise<ProviderCallResult> => {
+        const callStartedAt = performance.now();
+        let providerResponse: Response;
+        try {
+          providerResponse = await fetcher(url, init);
+        } catch {
+          try {
+            telemetry({
+              event: "invoice_extraction_model_invocation",
+              provider: PROVIDER,
+              diagnosticId,
+              model,
+              modelRoute: modelSelection.route,
+              callRole,
+              attempt,
+              durationMs: Math.max(0, Math.round(performance.now() - callStartedAt)),
+              imageCount: input.images.length,
+              failureClass: "network_or_timeout",
+            });
+          } catch { /* safe telemetry must never interrupt extraction */ }
+          throw new TypeError("provider request failed");
+        }
+
+        // Read only numeric usage fields and numeric upstream error codes from a
+        // bounded clone. The original response remains available to the caller.
+        const envelope = await readBoundedJson(providerResponse.clone(), MAX_RESPONSE_BYTES)
+          .catch(() => null);
+        const providerCode = providerResponse.ok ? null : readCloudflareProviderCode(envelope);
+        const failureClass = providerResponse.ok
+          ? null
+          : classifyCloudflareProviderFailure(providerResponse.status, providerCode);
+        const usage = readSafeModelUsage(envelope);
+        try {
+          telemetry({
+            event: "invoice_extraction_model_invocation",
+            provider: PROVIDER,
+            diagnosticId,
+            model,
+            modelRoute: modelSelection.route,
+            callRole,
+            attempt,
+            durationMs: Math.max(0, Math.round(performance.now() - callStartedAt)),
+            httpStatus: providerResponse.status,
+            imageCount: input.images.length,
+            ...usage,
+            ...(providerCode === null ? {} : { providerCode }),
+            ...(failureClass === null ? {} : {
+              providerFailureClass: failureClass,
+              retryable: failureClass === "transient_capacity" && !transientCapacityRetryUsed,
+            }),
+          });
+        } catch { /* safe telemetry must never interrupt extraction */ }
+
+        if (failureClass === "daily_quota_exhausted") {
+          dailyQuotaExhausted = true;
+          dailyQuotaProviderCode = providerCode;
+        }
+        if (failureClass === "authentication_or_permission") {
+          providerAuthFailure = { response: providerResponse, providerCode, failureClass };
+        }
+        return { response: providerResponse, providerCode, failureClass };
+      };
+
+      const firstAttempt = await invoke(1);
+      if (firstAttempt.failureClass !== "transient_capacity" || transientCapacityRetryUsed) {
+        return firstAttempt;
+      }
+
+      // One retry is shared across the entire extraction request, not each
+      // recovery stage. Respect Retry-After only within the two-second ceiling.
+      transientCapacityRetryUsed = true;
+      const retryDelayMs = boundedRetryAfterMs(firstAttempt.response.headers);
+      if (retryDelayMs === null) return firstAttempt;
+      if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      return await invoke(2);
+    };
+
+    const failProviderResponse = (result: ProviderCallResult): Response => {
+      const failureClass = result.failureClass ??
+        classifyCloudflareProviderFailure(result.response.status, result.providerCode);
+      const providerFailure: SafeProviderFailure = {
+        ...(result.providerCode === null ? {} : { providerCode: result.providerCode }),
+        providerFailureClass: failureClass,
+        retryable: failureClass === "transient_capacity" && !transientCapacityRetryUsed,
+      };
+      if (result.response.status === 429) {
+        if (failureClass === "daily_quota_exhausted") {
+          return fail(429, "PROVIDER_DAILY_QUOTA_EXHAUSTED", providerFailure);
+        }
+        if (failureClass === "transient_capacity") {
+          return fail(429, "PROVIDER_TRANSIENT_CAPACITY", providerFailure);
+        }
+        return fail(429, "PROVIDER_RATE_LIMITED", providerFailure);
+      }
+      if (result.response.status === 401 || result.response.status === 403) {
+        return fail(502, "PROVIDER_UNAUTHORIZED", providerFailure);
+      }
+      return fail(502, "PROVIDER_HTTP_ERROR", providerFailure);
+    };
+
     stage = "provider_request";
     const state = [
       input.instructions,
@@ -507,8 +655,9 @@ export function createInvoiceExtractionProxyHandler(
       stage = "provider_request";
       try {
         let legacyResponse: Response;
+        let fallbackCall: ProviderCallResult;
         try {
-          legacyResponse = await fetcher(
+          fallbackCall = await requestModel(
             BASE_URL + "/accounts/" + accountId + "/ai/v1/chat/completions",
             {
               method: "POST",
@@ -550,7 +699,10 @@ export function createInvoiceExtractionProxyHandler(
               }),
               signal: fallbackController.signal,
             },
+            LEGACY_MODEL_ID,
+            requestedFields ? "financial_fallback" : "llama_fallback",
           );
+          legacyResponse = fallbackCall.response;
         } catch {
           return fail(
             fallbackController.signal.aborted ? 504 : 502,
@@ -560,11 +712,7 @@ export function createInvoiceExtractionProxyHandler(
 
         httpStatus = legacyResponse.status;
         stage = "provider_response";
-        if (!legacyResponse.ok) {
-          if (legacyResponse.status === 429) return fail(429, "PROVIDER_RATE_LIMITED");
-          if (legacyResponse.status === 401 || legacyResponse.status === 403) return fail(502, "PROVIDER_UNAUTHORIZED");
-          return fail(502, "PROVIDER_HTTP_ERROR");
-        }
+        if (!legacyResponse.ok) return failProviderResponse(fallbackCall);
 
         let legacyEnvelope: unknown;
         try {
@@ -611,9 +759,10 @@ export function createInvoiceExtractionProxyHandler(
 
     try {
       let response: Response;
+      let primaryCall: ProviderCallResult;
       primaryRequestStartedAt = performance.now();
       try {
-        response = await fetcher(endpoint, {
+        primaryCall = await requestModel(endpoint, {
           method: "POST",
           redirect: "error",
           cache: "no-store",
@@ -628,7 +777,8 @@ export function createInvoiceExtractionProxyHandler(
             fields: selectInvoiceFields(input),
           }),
           signal: controller.signal,
-        });
+        }, primaryClairicModelId, "primary");
+        response = primaryCall.response;
       } catch {
         return fail(
           controller.signal.aborted ? 504 : 502,
@@ -640,8 +790,9 @@ export function createInvoiceExtractionProxyHandler(
       stage = "provider_response";
       if (!response.ok) {
         recordPrimaryInferenceDuration();
-        if (response.status === 429) return fail(429, "PROVIDER_RATE_LIMITED");
-        if (response.status === 401 || response.status === 403) return fail(502, "PROVIDER_UNAUTHORIZED");
+        if (response.status === 429 || response.status === 401 || response.status === 403) {
+          return failProviderResponse(primaryCall);
+        }
         if (CLAIRIC_FALLBACK_STATUSES.has(response.status)) {
           clearTimeout(timeout);
           httpStatus = undefined;
@@ -753,7 +904,7 @@ export function createInvoiceExtractionProxyHandler(
             "Return null for every absent, ambiguous, obscured or unreadable value.",
           ].join("\n");
           const visualRecoveryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + CLAIRIC_MODEL_ID;
-          const visualRecoveryResponse = await fetcher(visualRecoveryEndpoint, {
+          const visualRecoveryCall = await requestModel(visualRecoveryEndpoint, {
             method: "POST",
             redirect: "error",
             cache: "no-store",
@@ -768,7 +919,8 @@ export function createInvoiceExtractionProxyHandler(
               fields: visualOnlyFields,
             }),
             signal: visualRecoveryController.signal,
-          });
+          }, CLAIRIC_MODEL_ID, "visual_recovery");
+          const visualRecoveryResponse = visualRecoveryCall.response;
           visualRecoveryHttpStatus = visualRecoveryResponse.status;
           if (!visualRecoveryResponse.ok) {
             visualRecoveryOutcome = "provider_http_error";
@@ -884,6 +1036,8 @@ export function createInvoiceExtractionProxyHandler(
         }
       }
       const shouldRetryVisualAmount = shouldUseVisualAmountVisionRetry &&
+        !dailyQuotaExhausted &&
+        providerAuthFailure === null &&
         visualRecoveryFieldDiagnostics["amount"] !== "accepted";
       if (shouldRetryVisualAmount) {
         visualAmountRetryAttempted = true;
@@ -904,7 +1058,7 @@ export function createInvoiceExtractionProxyHandler(
             "Return visualAmount as null when the total is absent, ambiguous, obscured or unreadable. Never return multiple candidates or explanatory prose.",
           ].join("\n");
           const retryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/v1/chat/completions";
-          const retryResponse = await fetcher(retryEndpoint, {
+          const visualAmountRetryCall = await requestModel(retryEndpoint, {
             method: "POST",
             redirect: "error",
             cache: "no-store",
@@ -933,7 +1087,8 @@ export function createInvoiceExtractionProxyHandler(
               ],
             }),
             signal: retryController.signal,
-          });
+          }, LEGACY_MODEL_ID, "visual_amount_retry");
+          const retryResponse = visualAmountRetryCall.response;
           visualAmountRetryHttpStatus = retryResponse.status;
           if (!retryResponse.ok) {
             visualAmountRetryOutcome = "provider_http_error";
@@ -1064,7 +1219,7 @@ export function createInvoiceExtractionProxyHandler(
       // complete its answer. Avoid paying for another Clairic call before the
       // targeted numeric recovery; preserve Clairic promotion for complete but
       // uncertain Flash answers.
-      const shouldAttemptClairicRecovery = missingFinancialFields.length > 0 && !isTruncated && (
+      const shouldAttemptClairicRecovery = !dailyQuotaExhausted && providerAuthFailure === null && missingFinancialFields.length > 0 && !isTruncated && (
         isFlashPrimary
           ? hasVisualEvidence || hasPrintedFinancialLabels || input.text.trim().length > 0
           : hasPrintedFinancialLabels
@@ -1091,7 +1246,7 @@ export function createInvoiceExtractionProxyHandler(
         const recoveryTimeout = setTimeout(() => recoveryController.abort(), REQUEST_TIMEOUT_MS);
         try {
           const recoveryEndpoint = BASE_URL + "/accounts/" + accountId + "/ai/run/" + recoveryModelId;
-          const recoveryResponse = await fetcher(recoveryEndpoint, {
+          const recoveryCall = await requestModel(recoveryEndpoint, {
             method: "POST",
             redirect: "error",
             cache: "no-store",
@@ -1106,7 +1261,8 @@ export function createInvoiceExtractionProxyHandler(
               fields: recoveryFields,
             }),
             signal: recoveryController.signal,
-          });
+          }, recoveryModelId, "financial_recovery");
+          const recoveryResponse = recoveryCall.response;
           if (recoveryResponse.ok) {
             const recoveryEnvelope = await readBoundedJson(recoveryResponse, MAX_RESPONSE_BYTES);
             if (isRecord(recoveryEnvelope) &&
@@ -1132,7 +1288,7 @@ export function createInvoiceExtractionProxyHandler(
       }
 
       const stillMissing = missingCriticalFinancialFields(finalExtracted);
-      const shouldAttemptFallback = stillMissing.length > 0 && (
+      const shouldAttemptFallback = !dailyQuotaExhausted && providerAuthFailure === null && stillMissing.length > 0 && (
         isTruncated ||
         (recoveryAttempted && (hasVisualEvidence || hasPrintedFinancialLabels))
       );
@@ -1163,6 +1319,19 @@ export function createInvoiceExtractionProxyHandler(
             // Keep null for any value that could not be safely recovered.
           }
         }
+      }
+
+      if (dailyQuotaExhausted) {
+        stage = "provider_response";
+        httpStatus = 429;
+        return fail(429, "PROVIDER_DAILY_QUOTA_EXHAUSTED", {
+          ...(dailyQuotaProviderCode === null ? {} : { providerCode: dailyQuotaProviderCode }),
+          providerFailureClass: "daily_quota_exhausted",
+          retryable: false,
+        });
+      }
+      if (providerAuthFailure !== null) {
+        return failProviderResponse(providerAuthFailure);
       }
 
       const proxyDurationMs = Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10);
@@ -1219,6 +1388,8 @@ export function createInvoiceExtractionProxyHandler(
           visualAmountRetryTruncated,
           visualAmountRetryErrorName,
           visualRecoveryErrorName,
+          dailyQuotaExhausted,
+          transientCapacityRetryUsed,
         });
       } catch { /* safe metrics must never interrupt extraction */ }
       return json(finalExtracted, 200, diagnosticHeaders(proxyDurationMs, llamaFallbackUsed));
@@ -1547,6 +1718,75 @@ async function readBoundedText(
 async function readBoundedJson(response: Response, limit: number): Promise<unknown> {
   const text = await readBoundedText(response, limit);
   return JSON.parse(text);
+}
+
+function readCloudflareProviderCode(value: unknown): number | null {
+  if (!isRecord(value) || !Array.isArray(value["errors"])) return null;
+  for (const error of value["errors"].slice(0, 8)) {
+    if (!isRecord(error)) continue;
+    const rawCode = error["code"];
+    const code = typeof rawCode === "number"
+      ? rawCode
+      : typeof rawCode === "string" && /^\d{1,8}$/.test(rawCode)
+        ? Number(rawCode)
+        : null;
+    if (code !== null && Number.isSafeInteger(code) && code > 0 && code <= 99_999_999) {
+      return code;
+    }
+  }
+  return null;
+}
+
+function classifyCloudflareProviderFailure(
+  status: number,
+  providerCode: number | null,
+): ProviderFailureClass {
+  if (status === 429 && providerCode === 3036) return "daily_quota_exhausted";
+  if (status === 429 && providerCode === 3040) return "transient_capacity";
+  if (status === 429) return "rate_limit_unclassified";
+  if (status === 401 || status === 403) return "authentication_or_permission";
+  return "provider_error";
+}
+
+function boundedRetryAfterMs(headers: Headers): number | null {
+  const retryAfter = headers.get("retry-after");
+  if (retryAfter === null) return 250;
+  const trimmed = retryAfter.trim();
+  if (!trimmed) return null;
+  const seconds = /^\d+(?:\.\d+)?$/.test(trimmed) ? Number(trimmed) : null;
+  const delayMs = seconds === null ? Date.parse(trimmed) - Date.now() : seconds * 1_000;
+  if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > 2_000) return null;
+  return Math.ceil(delayMs);
+}
+
+function readSafeModelUsage(value: unknown): Record<string, number> {
+  if (!isRecord(value)) return {};
+  const result = isRecord(value["result"]) ? value["result"] : value;
+  const usage = isRecord(result["usage"])
+    ? result["usage"]
+    : isRecord(value["usage"])
+      ? value["usage"]
+      : null;
+  if (!usage) return {};
+  const fields: ReadonlyArray<readonly [string, string]> = [
+    ["stateTokens", "state_tokens"],
+    ["imageTokens", "image_tokens"],
+    ["schemaTokens", "schema_tokens"],
+    ["inputTokens", "input_tokens"],
+    ["outputTokens", "output_tokens"],
+    ["passes", "passes"],
+    ["promptTokens", "prompt_tokens"],
+    ["completionTokens", "completion_tokens"],
+    ["totalTokens", "total_tokens"],
+  ];
+  const safeUsage: Record<string, number> = {};
+  for (const [outputName, sourceName] of fields) {
+    const counter = usage[sourceName];
+    if (typeof counter === "number" && Number.isSafeInteger(counter) && counter >= 0 && counter <= 1_000_000_000) {
+      safeUsage[outputName] = counter;
+    }
+  }
+  return safeUsage;
 }
 
 function readCompletionContent(value: unknown): string | null {

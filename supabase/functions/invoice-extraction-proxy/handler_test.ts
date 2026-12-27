@@ -53,7 +53,14 @@ function clairicEnvelope(state: string) {
         visualGstAmount: { type: "number", p_null: 1, confidence: 0, value: null },
         status: scalarAnswer("enum", "pending"),
       },
-      usage: { passes: 6 },
+      usage: {
+        state_tokens: 900,
+        image_tokens: 640,
+        schema_tokens: 180,
+        input_tokens: 1_720,
+        output_tokens: 120,
+        passes: 6,
+      },
     },
   };
 }
@@ -1058,6 +1065,135 @@ Deno.test("uses targeted Llama fallback directly when a Flash response is trunca
   assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic-flash");
   assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
   assertEquals(calls[1]?.body.max_tokens, 512);
+});
+
+Deno.test("classifies Cloudflare 3036 daily quota exhaustion without retry or same-account fallback", async () => {
+  const logs: unknown[] = [];
+  const telemetry: Record<string, unknown>[] = [];
+  let calls = 0;
+  const fetcher: typeof fetch = async () => {
+    calls += 1;
+    return Response.json({
+      success: false,
+      errors: [{ code: 3036, message: "sensitive provider response must not be logged" }],
+    }, { status: 429 });
+  };
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    (entry) => logs.push(entry),
+    (entry) => telemetry.push({ ...entry }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+  const body = await response.json();
+  assertEquals(response.status, 429);
+  assertEquals(body.error, "PROVIDER_DAILY_QUOTA_EXHAUSTED");
+  assertEquals(body.providerCode, 3036);
+  assertEquals(body.providerFailureClass, "daily_quota_exhausted");
+  assertEquals(body.retryable, false);
+  assertEquals(calls, 1);
+  const invocation = telemetry.find((event) => event.event === "invoice_extraction_model_invocation");
+  assertEquals(invocation?.providerCode, 3036);
+  assertEquals(invocation?.providerFailureClass, "daily_quota_exhausted");
+  const serialized = JSON.stringify({ logs, telemetry });
+  assertEquals(serialized.includes("sensitive provider response"), false);
+  assertEquals(serialized.includes(input.text), false);
+  assertEquals(serialized.includes(token), false);
+  assertEquals(serialized.includes(environment.FLOWWORK_INVOICE_API_KEY), false);
+});
+
+Deno.test("retries Cloudflare 3040 temporary capacity once and records safe usage counters", async () => {
+  const telemetry: Record<string, unknown>[] = [];
+  let calls = 0;
+  const fetcher: typeof fetch = async (_inputValue, init) => {
+    calls += 1;
+    if (calls === 1) {
+      return Response.json({
+        success: false,
+        errors: [{ code: 3040, message: "temporary capacity" }],
+      }, { status: 429, headers: { "retry-after": "0" } });
+    }
+    const requestBody = JSON.parse(String(init?.body));
+    return Response.json(clairicEnvelope(String(requestBody.state)));
+  };
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    undefined,
+    (entry) => telemetry.push({ ...entry }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+  assertEquals(response.status, 200);
+  assertEquals(calls, 2);
+  const invocations = telemetry.filter((event) => event.event === "invoice_extraction_model_invocation");
+  assertEquals(invocations.length, 2);
+  assertEquals(invocations[0]?.attempt, 1);
+  assertEquals(invocations[0]?.providerCode, 3040);
+  assertEquals(invocations[0]?.providerFailureClass, "transient_capacity");
+  assertEquals(invocations[1]?.attempt, 2);
+  assertEquals(invocations[1]?.httpStatus, 200);
+  assertEquals(invocations[1]?.stateTokens, 900);
+  assertEquals(invocations[1]?.imageTokens, 640);
+  assertEquals(invocations[1]?.schemaTokens, 180);
+  assertEquals(invocations[1]?.inputTokens, 1_720);
+  assertEquals(invocations[1]?.outputTokens, 120);
+  assertEquals(invocations[1]?.passes, 6);
+});
+
+Deno.test("does not loop on a persistent Cloudflare 3040 capacity response", async () => {
+  let calls = 0;
+  const fetcher: typeof fetch = async () => {
+    calls += 1;
+    return Response.json({
+      success: false,
+      errors: [{ code: 3040, message: "temporary capacity" }],
+    }, { status: 429, headers: { "retry-after": "0" } });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+  const body = await response.json();
+  assertEquals(response.status, 429);
+  assertEquals(body.error, "PROVIDER_TRANSIENT_CAPACITY");
+  assertEquals(body.providerCode, 3040);
+  assertEquals(body.providerFailureClass, "transient_capacity");
+  assertEquals(body.retryable, false);
+  assertEquals(calls, 2);
+});
+
+Deno.test("keeps an unclassified 429 conservative and does not retry", async () => {
+  let calls = 0;
+  const fetcher: typeof fetch = async () => {
+    calls += 1;
+    return Response.json({
+      success: false,
+      errors: [{ code: 9999, message: "unknown provider limit" }],
+    }, { status: 429 });
+  };
+  const handler = createInvoiceExtractionProxyHandler(environment, fetcher);
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+  const body = await response.json();
+  assertEquals(response.status, 429);
+  assertEquals(body.error, "PROVIDER_RATE_LIMITED");
+  assertEquals(body.providerCode, 9999);
+  assertEquals(body.providerFailureClass, "rate_limit_unclassified");
+  assertEquals(body.retryable, false);
+  assertEquals(calls, 1);
 });
 
 Deno.test("uses targeted Llama fallback directly when the primary response is truncated", async () => {

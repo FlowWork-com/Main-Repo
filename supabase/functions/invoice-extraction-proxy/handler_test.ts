@@ -1350,3 +1350,131 @@ Deno.test("uses targeted Llama fallback directly when the primary response is tr
   assertEquals(fallbackPrompt.includes("quantity:"), false);
   assertEquals(fallbackPrompt.includes("amount:"), false);
 });
+
+
+Deno.test("fails closed on primary provider 401 and 403 without starting recovery or fallback", async () => {
+  for (const status of [401, 403]) {
+    const logs: unknown[] = [];
+    const telemetry: Record<string, unknown>[] = [];
+    let calls = 0;
+    const fetcher: typeof fetch = async () => {
+      calls += 1;
+      return new Response("sensitive authorization response", { status });
+    };
+    const handler = createInvoiceExtractionProxyHandler(
+      environment,
+      fetcher,
+      (entry) => logs.push(entry),
+      (entry) => telemetry.push({ ...entry }),
+    );
+    const response = await handler(new Request("https://proxy.test/", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+      body: JSON.stringify(input),
+    }));
+    const body = await response.json();
+
+    assertEquals(response.status, 502);
+    assertEquals(body.error, "PROVIDER_UNAUTHORIZED");
+    assertEquals(body.providerFailureClass, "authentication_or_permission");
+    assertEquals(body.retryable, false);
+    assertEquals(calls, 1);
+    assertEquals(telemetry.length, 1);
+    assertEquals(telemetry[0]?.httpStatus, status);
+    const serialized = JSON.stringify({ logs, telemetry, body });
+    assertEquals(serialized.includes("sensitive authorization response"), false);
+    assertEquals(serialized.includes(input.text), false);
+    assertEquals(serialized.includes(token), false);
+    assertEquals(serialized.includes(environment.FLOWWORK_INVOICE_API_KEY), false);
+  }
+});
+
+Deno.test("uses one Llama fallback for primary provider 500, 502, and 503 responses", async () => {
+  for (const status of [500, 502, 503]) {
+    const telemetry: Record<string, unknown>[] = [];
+    const calls: string[] = [];
+    const fetcher: typeof fetch = async (inputValue) => {
+      const url = String(inputValue);
+      calls.push(url);
+      if (url.includes("/ai/run/")) {
+        return new Response("temporary upstream failure", { status });
+      }
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify({ invoiceNumber: "123", amount: 1200 }),
+          },
+        }],
+      });
+    };
+    const handler = createInvoiceExtractionProxyHandler(
+      environment,
+      fetcher,
+      undefined,
+      (entry) => telemetry.push({ ...entry }),
+    );
+    const response = await handler(new Request("https://proxy.test/", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+      body: JSON.stringify(input),
+    }));
+    const body = await response.json();
+
+    assertEquals(response.status, 200);
+    assertEquals(body, { invoiceNumber: "123", amount: 1200 });
+    assertEquals(calls.length, 2);
+    assertStringIncludes(calls[0] ?? "", "/ai/run/");
+    assertStringIncludes(calls[1] ?? "", "/ai/v1/chat/completions");
+    assertEquals(response.headers.get("x-flowwork-ocr-llama-fallback-used"), "true");
+    const primaryInvocation = telemetry.find((event) =>
+      event.event === "invoice_extraction_model_invocation" && event.callRole === "primary"
+    );
+    assertEquals(primaryInvocation?.httpStatus, status);
+    assertEquals(primaryInvocation?.providerFailureClass, "provider_error");
+    assertEquals(telemetry.filter((event) =>
+      event.event === "invoice_extraction_model_invocation"
+    ).length, 2);
+  }
+});
+
+Deno.test("maps an upstream provider abort to a safe 504 timeout without fallback", async () => {
+  const logs: unknown[] = [];
+  const telemetry: Record<string, unknown>[] = [];
+  let calls = 0;
+  const fetcher: typeof fetch = async (_inputValue, init) => {
+    calls += 1;
+    const signal = init?.signal;
+    if (!signal) throw new Error("expected an abort signal");
+    return await new Promise<Response>((_resolve, reject) => {
+      const abort = () => reject(new DOMException("synthetic upstream timeout", "AbortError"));
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  };
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    (entry) => logs.push(entry),
+    (entry) => telemetry.push({ ...entry }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-flowwork-invoice-proxy-token": token },
+    body: JSON.stringify(input),
+  }));
+  const body = await response.json();
+
+  assertEquals(response.status, 504);
+  assertEquals(body.error, "PROVIDER_TIMEOUT");
+  assertEquals(calls, 1);
+  assertEquals(telemetry.length, 1);
+  assertEquals(telemetry[0]?.failureClass, "network_or_timeout");
+  const serialized = JSON.stringify({ logs, telemetry, body });
+  assertEquals(serialized.includes("synthetic upstream timeout"), false);
+  assertEquals(serialized.includes(input.text), false);
+  assertEquals(serialized.includes(token), false);
+  assertEquals(serialized.includes(environment.FLOWWORK_INVOICE_API_KEY), false);
+});

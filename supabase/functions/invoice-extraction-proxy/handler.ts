@@ -197,7 +197,7 @@ function hasPrintedFinancialArithmeticMismatch(text: string): boolean {
  * multiple PDF page blocks, even if only one sparse page image was selected.
  */
 function hasMultiplePdfPageTextBlocks(text: string): boolean {
-  const pageBlocks = text.match(/^---\\s*PDF\\s+PAGE\\s+\\d+\\s*---$/gim);
+  const pageBlocks = text.match(/^---\s*PDF\s+PAGE\s+\d+\s*---$/gim);
   return (pageBlocks?.length ?? 0) > 1;
 }
 

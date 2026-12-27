@@ -788,7 +788,7 @@ Deno.test("keeps the full Clairic route for verbose text spanning multiple PDF p
       simpleInput.text + " Administrative page-one detail. ".repeat(120),
       "--- PDF PAGE 2 ---",
       "Continuation of invoice terms and item notes. ".repeat(120),
-    ].join("\\n"),
+    ].join("\n"),
   };
   if (verboseMultiPage.text.length <= 5_000) {
     throw new Error("The verbose multi-page fixture must exceed the long-text routing threshold.");

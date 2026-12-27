@@ -524,6 +524,7 @@ export function createInvoiceExtractionProxyHandler(
 
     let dailyQuotaExhausted = false;
     let dailyQuotaProviderCode: number | null = null;
+    let providerAuthFailure: ProviderCallResult | null = null;
     let transientCapacityRetryUsed = false;
     const requestModel = async (
       url: string,
@@ -587,6 +588,9 @@ export function createInvoiceExtractionProxyHandler(
         if (failureClass === "daily_quota_exhausted") {
           dailyQuotaExhausted = true;
           dailyQuotaProviderCode = providerCode;
+        }
+        if (failureClass === "authentication_or_permission") {
+          providerAuthFailure = { response: providerResponse, providerCode, failureClass };
         }
         return { response: providerResponse, providerCode, failureClass };
       };
@@ -1033,6 +1037,7 @@ export function createInvoiceExtractionProxyHandler(
       }
       const shouldRetryVisualAmount = shouldUseVisualAmountVisionRetry &&
         !dailyQuotaExhausted &&
+        providerAuthFailure === null &&
         visualRecoveryFieldDiagnostics["amount"] !== "accepted";
       if (shouldRetryVisualAmount) {
         visualAmountRetryAttempted = true;
@@ -1214,7 +1219,7 @@ export function createInvoiceExtractionProxyHandler(
       // complete its answer. Avoid paying for another Clairic call before the
       // targeted numeric recovery; preserve Clairic promotion for complete but
       // uncertain Flash answers.
-      const shouldAttemptClairicRecovery = !dailyQuotaExhausted && missingFinancialFields.length > 0 && !isTruncated && (
+      const shouldAttemptClairicRecovery = !dailyQuotaExhausted && providerAuthFailure === null && missingFinancialFields.length > 0 && !isTruncated && (
         isFlashPrimary
           ? hasVisualEvidence || hasPrintedFinancialLabels || input.text.trim().length > 0
           : hasPrintedFinancialLabels
@@ -1283,7 +1288,7 @@ export function createInvoiceExtractionProxyHandler(
       }
 
       const stillMissing = missingCriticalFinancialFields(finalExtracted);
-      const shouldAttemptFallback = !dailyQuotaExhausted && stillMissing.length > 0 && (
+      const shouldAttemptFallback = !dailyQuotaExhausted && providerAuthFailure === null && stillMissing.length > 0 && (
         isTruncated ||
         (recoveryAttempted && (hasVisualEvidence || hasPrintedFinancialLabels))
       );
@@ -1324,6 +1329,9 @@ export function createInvoiceExtractionProxyHandler(
           providerFailureClass: "daily_quota_exhausted",
           retryable: false,
         });
+      }
+      if (providerAuthFailure !== null) {
+        return failProviderResponse(providerAuthFailure);
       }
 
       const proxyDurationMs = Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10);

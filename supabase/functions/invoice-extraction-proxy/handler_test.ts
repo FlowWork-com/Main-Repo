@@ -113,6 +113,8 @@ Deno.test("uses Clairic typed extraction and returns only normalized invoice fie
   assertEquals(capturedUrl, "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/run/@cf/cloudflare/clairic");
   assertEquals(capturedHeaders.get("authorization"), "Bearer cloudflare-test-token");
   assertEquals(capturedBody.model, "clairic");
+  assertEquals(response.headers.get("x-flowwork-ocr-model-route"), "full");
+  assertEquals(response.headers.get("x-flowwork-ocr-model-selection-reason"), "weak_selectable_text");
   assertEquals(capturedBody.images, input.images);
   const fields = capturedBody.fields as Record<string, Record<string, unknown>>;
   assertEquals(fields["amount"]?.["source_only"], true);

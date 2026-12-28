@@ -528,6 +528,7 @@ export function createInvoiceExtractionProxyHandler(
       "x-flowwork-ocr-provider": PROVIDER,
       "x-flowwork-ocr-primary-model": primaryClairicModelName,
       "x-flowwork-ocr-model-route": modelSelection.route,
+      "x-flowwork-ocr-model-selection-reason": modelSelection.reason,
       "x-flowwork-ocr-proxy-duration-ms": String(proxyDurationMs),
       "x-flowwork-ocr-llama-fallback-used": fallbackUsed ? "true" : "false",
       "x-flowwork-ocr-primary-duration-ms": safeDurationHeader(primaryInferenceDurationMs),

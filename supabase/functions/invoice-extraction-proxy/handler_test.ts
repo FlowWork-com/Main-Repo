@@ -376,7 +376,7 @@ Deno.test("recovers percentage-qualified GST from selectable text without a fina
         gstLine,
         "Grand Total INR 42,700.00",
         "Notes: Standard commercial invoice; delivery and service terms are agreed separately. ".repeat(6),
-      ].join("\\n"),
+      ].join("\n"),
     };
     const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
     const telemetry: Record<string, unknown>[] = [];

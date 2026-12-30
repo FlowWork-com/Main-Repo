@@ -28,8 +28,29 @@ export interface FinancialReportingPeriodCoverage {
   readonly missingGrossProfitInputs: readonly string[];
 }
 
+export type TaxTreatmentIndicator =
+  | 'tax_amount_reported'
+  | 'tax_rate_reported'
+  | 'taxable_base_reported'
+  | 'tax_details_missing'
+  | 'tax_inclusive_claimed'
+  | 'tax_exclusive_claimed'
+  | 'tax_exemption_claimed'
+  | 'zero_rated_claimed'
+  | 'reverse_charge_claimed'
+  | 'no_tax_claimed'
+  | 'conflicting_tax_treatment_claims';
+
+export interface DeterministicTaxTreatment {
+  readonly status: 'not_indicated' | 'details_incomplete' | 'details_reported' | 'special_treatment_claimed' | 'conflicting_claims';
+  readonly indicators: readonly TaxTreatmentIndicator[];
+  readonly warnings: readonly string[];
+  readonly questions: readonly string[];
+}
+
 export interface DeterministicFinancialChecks {
   readonly status: 'mismatch_detected' | 'no_mismatch_detected' | 'not_assessed';
+  readonly taxTreatment: DeterministicTaxTreatment;
   readonly calculations: readonly FinancialArithmeticCheck[];
   readonly reportingPeriodProvided: boolean;
   readonly reportingPeriods: readonly string[];
@@ -90,6 +111,7 @@ export function analyzeFinancialArithmetic(text: string): DeterministicFinancial
   const tax = get('tax');
   const taxableAmount = get('taxableAmount');
   const taxRate = extractTaxRate(text);
+  const taxTreatment = analyzeTaxTreatment(text, { subtotal, tax, taxableAmount, invoiceTotal }, taxRate);
   const discount = get('discount');
   const shipping = get('shipping');
   const invoiceTotal = get('invoiceTotal');
@@ -243,6 +265,7 @@ export function analyzeFinancialArithmetic(text: string): DeterministicFinancial
   if (taxAlreadyIncluded) {
     contextWarnings.push('Invoice total was not checked because tax may already be included in the subtotal.');
   }
+  contextWarnings.push(...taxTreatment.warnings);
   const hasMismatch = calculations.some((calculation) =>
     calculation.status === 'mismatch' || calculation.status === 'currency_mismatch');
   return {
@@ -252,6 +275,7 @@ export function analyzeFinancialArithmetic(text: string): DeterministicFinancial
         ? 'mismatch_detected'
         : 'no_mismatch_detected',
     calculations,
+    taxTreatment,
     reportingPeriodProvided,
     reportingPeriods,
     periodCoverage,
@@ -263,7 +287,100 @@ function extractTaxRate(text: string): number | null {
   const match = /\b(?:GST|VAT|tax)\s*(?:rate)?\s*(?::|is|of|@)?\s*(\d{1,3}(?:\.\d{1,2})?)\s*%/i.exec(text);
   if (!match) return null;
   const rate = Number(match[1]);
-  return Number.isFinite(rate) && rate > 0 && rate <= 100 ? rate : null;
+  return Number.isFinite(rate) && rate >= 0 && rate <= 100 ? rate : null;
+}
+
+function analyzeTaxTreatment(
+  text: string,
+  amounts: {
+    readonly subtotal: ParsedAmount | undefined;
+    readonly tax: ParsedAmount | undefined;
+    readonly taxableAmount: ParsedAmount | undefined;
+    readonly invoiceTotal: ParsedAmount | undefined;
+  },
+  taxRate: number | null,
+): DeterministicTaxTreatment {
+  const invoiceContext = Boolean(amounts.subtotal && amounts.invoiceTotal) ||
+    (/\binvoice\b/i.test(text) && /\b(?:gst|vat|tax)\b/i.test(text));
+  const taxInclusive = /\b(?:tax[- ]inclusive|inclusive of (?:gst|vat|tax)|(?:gst|vat|tax) included in (?:the )?(?:subtotal|total|price))\b/i.test(text);
+  const taxExclusive = /\b(?:tax[- ]exclusive|exclusive of (?:gst|vat|tax)|(?:gst|vat|tax) is (?:extra|additional)|tax to be added)\b/i.test(text);
+  const exemptionClaimed = /\b(?:gst|vat|tax)[- ]exempt(?:ion)?\b|\bexempt(?:ion)? from (?:gst|vat|tax)\b/i.test(text);
+  const zeroRatedClaimed = /\bzero[- ]rated\b|\b(?:gst|vat|tax)\s+(?:rate\s*)?(?:is\s*)?0(?:\.0+)?\s*%/i.test(text) || taxRate === 0;
+  const reverseChargeClaimed = /\b(?:reverse[- ]charge|rcm|recipient (?:is )?liable for (?:gst|vat|tax)|tax payable by (?:the )?recipient)\b/i.test(text);
+  const noTaxClaimed = /\bno (?:gst|vat|tax)\b|\b(?:gst|vat|tax) (?:is )?(?:not applicable|not charged|not levied|nil|zero)\b/i.test(text);
+  const explicitlyUnspecified = /\b(?:gst|vat|tax)(?:\s+(?:amount|rate|details|treatment|applicability))?\s*(?:(?:is|are|was|were)\s*)?(?:not (?:specified|stated|provided|shown|listed|available|mentioned)|unspecified|unknown|missing|blank)\b/i.test(text);
+  const hasTaxAmount = Boolean(amounts.tax);
+  const hasTaxRate = taxRate !== null;
+  const hasTaxableBase = Boolean(amounts.taxableAmount);
+  const explicitTaxDetail = hasTaxAmount || hasTaxRate || exemptionClaimed || zeroRatedClaimed || reverseChargeClaimed || noTaxClaimed || taxInclusive || taxExclusive;
+  const taxDetailsMissing = explicitlyUnspecified || (invoiceContext && !explicitTaxDetail) ||
+    Boolean(invoiceContext && (hasTaxAmount || hasTaxRate) && !(hasTaxAmount && hasTaxRate && hasTaxableBase));
+  const treatmentClaims = [taxInclusive, taxExclusive, exemptionClaimed, zeroRatedClaimed, reverseChargeClaimed, noTaxClaimed].filter(Boolean).length;
+  const conflicts = (taxInclusive && taxExclusive) ||
+    (exemptionClaimed && zeroRatedClaimed) ||
+    ((exemptionClaimed || zeroRatedClaimed || noTaxClaimed) && Boolean(amounts.tax && amounts.tax.amount > 0));
+
+  const indicators: TaxTreatmentIndicator[] = [];
+  if (hasTaxAmount) indicators.push('tax_amount_reported');
+  if (hasTaxRate) indicators.push('tax_rate_reported');
+  if (hasTaxableBase) indicators.push('taxable_base_reported');
+  if (taxDetailsMissing) indicators.push('tax_details_missing');
+  if (taxInclusive) indicators.push('tax_inclusive_claimed');
+  if (taxExclusive) indicators.push('tax_exclusive_claimed');
+  if (exemptionClaimed) indicators.push('tax_exemption_claimed');
+  if (zeroRatedClaimed) indicators.push('zero_rated_claimed');
+  if (reverseChargeClaimed) indicators.push('reverse_charge_claimed');
+  if (noTaxClaimed) indicators.push('no_tax_claimed');
+  if (conflicts) indicators.push('conflicting_tax_treatment_claims');
+
+  const warnings: string[] = [];
+  const questions: string[] = [];
+  if (taxDetailsMissing) {
+    warnings.push('GST/tax treatment is not fully established. A subtotal matching the invoice total does not prove that tax is zero or not applicable; do not infer tax treatment from matching totals.');
+    questions.push('What GST/tax treatment applies, and what invoice, purchase-order, contract, or other source establishes the applicable rate, amount, or reason no tax applies?');
+  }
+  if (taxInclusive) {
+    warnings.push('The text describes the amount as tax-inclusive. Do not add tax to the stated total a second time; verify the source-stated taxable base and tax breakout before checking the split.');
+    questions.push('Does the source explicitly identify the taxable base and GST/tax amount included in the stated total? Provide the source breakdown; do not add tax twice.');
+  }
+  if (taxExclusive && (!hasTaxAmount || !hasTaxRate || !hasTaxableBase)) {
+    warnings.push('The text describes tax as additional, but the source does not provide all inputs needed for a tax check. Do not calculate tax without an explicit taxable base and applicable rate.');
+    questions.push('What explicit taxable base, applicable GST/tax rate, and tax amount does the source provide for the tax-exclusive invoice?');
+  }
+  if (exemptionClaimed) {
+    warnings.push('A tax-exemption treatment is claimed but is not independently established by that wording. Verify the applicable source basis or exemption documentation before accepting it.');
+    questions.push('What source or supporting exemption documentation establishes the claimed GST/tax exemption?');
+  }
+  if (zeroRatedClaimed) {
+    warnings.push('A zero-rated tax treatment is claimed. Do not treat it as established merely from a zero rate or amount; verify the source basis and required supporting records.');
+    questions.push('What source establishes the claimed zero-rated treatment, and what supporting records apply to this invoice?');
+  }
+  if (reverseChargeClaimed) {
+    warnings.push('A reverse-charge treatment is indicated. Do not infer that supplier-side tax is simply zero; verify who is liable and the applicable source-stated base, rate, and amount.');
+    questions.push('What source establishes the reverse-charge arrangement, who is responsible for the tax, and what taxable base/rate/amount applies?');
+  }
+  if (noTaxClaimed) {
+    warnings.push('The text claims that no GST/tax applies. Treat that as an unverified tax-treatment claim, not proof that tax is zero or not applicable.');
+    questions.push('What invoice or supporting source establishes that no GST/tax is applicable to this transaction?');
+  }
+  if ((hasTaxAmount || hasTaxRate) && !(hasTaxAmount && hasTaxRate && hasTaxableBase)) {
+    warnings.push('Tax arithmetic was not performed because an explicit taxable base, applicable rate, and reported tax amount are not all available. A subtotal is not silently substituted for the taxable base.');
+    questions.push('Provide the source-stated taxable base, applicable GST/tax rate, and reported tax amount before requesting a recalculation.');
+  }
+  if (conflicts) {
+    warnings.push('The supplied text contains conflicting tax-treatment claims or amounts. Resolve the source contradiction before interpreting the tax treatment or calculating a total.');
+    questions.push('Which tax treatment is actually stated in the governing invoice or supporting document, and which conflicting statement should be corrected?');
+  }
+
+  const uniqueQuestions = [...new Set(questions)];
+  const status: DeterministicTaxTreatment['status'] = conflicts
+    ? 'conflicting_claims'
+    : uniqueQuestions.length > 0
+      ? (treatmentClaims > 0 ? 'special_treatment_claimed' : 'details_incomplete')
+      : hasTaxAmount && hasTaxRate && hasTaxableBase
+        ? 'details_reported'
+        : 'not_indicated';
+  return { status, indicators, warnings, questions: uniqueQuestions };
 }
 
 function extractAmounts(text: string): Map<AmountKey, ParsedAmount> {

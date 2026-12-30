@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { PlanClarification } from '../../planning/planning';
 import { PlanReviewPanel } from './PlanReviewPanel';
 
 afterEach(cleanup);
@@ -8,6 +9,10 @@ afterEach(cleanup);
 const taskId = '43000000-0000-4000-8000-000000000001';
 
 function savedPlan(decision: 'proposed' | 'accepted' | 'rejected' = 'proposed', includeClarifications = false) {
+  const clarifications: PlanClarification[] = includeClarifications ? [
+    { id: 'finnlp-1', term: 'GST rate', question: 'What GST rate is established by the source evidence?', decision: 'pending', answer: null, applied: false, appliedAt: null },
+    { id: 'finnlp-2', term: 'Tax treatment', question: 'Does source evidence establish an exemption or reverse-charge treatment?', decision: 'pending', answer: null, applied: false, appliedAt: null },
+  ] : [];
   return {
     id: '53000000-0000-4000-8000-000000000001',
     version: 1,
@@ -33,10 +38,7 @@ function savedPlan(decision: 'proposed' | 'accepted' | 'rejected' = 'proposed', 
       version: 1,
       validationStatus: 'valid',
       limitations: [],
-      clarifications: includeClarifications ? [
-        { id: 'finnlp-1', term: 'GST rate', question: 'What GST rate is established by the source evidence?', decision: 'pending', answer: null, applied: false, appliedAt: null },
-        { id: 'finnlp-2', term: 'Tax treatment', question: 'Does source evidence establish an exemption or reverse-charge treatment?', decision: 'pending', answer: null, applied: false, appliedAt: null },
-      ] : [],
+      clarifications,
     },
   };
 }

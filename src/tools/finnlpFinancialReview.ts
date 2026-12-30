@@ -358,6 +358,10 @@ function hasPositiveSourceRateAssertion(sentence: string): boolean {
   return false;
 }
 
+function mentionsUnitRateText(value: string): boolean {
+  return UNIT_RATE_TERM_PATTERN.test(value) || UNIT_RATE_PER_UNIT_AMOUNT_PATTERN.test(value);
+}
+
 function isUnsafeMissingRateSentence(sentence: string): boolean {
   const mentionsUnitRate = UNIT_RATE_TERM_PATTERN.test(sentence) ||
     UNIT_RATE_PER_UNIT_AMOUNT_PATTERN.test(sentence);
@@ -423,11 +427,11 @@ function applyExplicitMissingUnitRateSafeguard(
     ].filter(Boolean).join(' ').slice(0, 1_000),
     findings: [
       ...output.findings.filter((finding) =>
-        !UNIT_RATE_TERM_PATTERN.test(finding.statement + ' ' + finding.explanation)),
+        !mentionsUnitRateText(finding.statement + ' ' + finding.explanation)),
     ].slice(0, 7).concat(canonicalFinding),
     ambiguities: [
       ...output.ambiguities.filter((item) =>
-        !UNIT_RATE_TERM_PATTERN.test([
+        !mentionsUnitRateText([
           item.term,
           ...item.interpretations,
           item.clarificationQuestion,
@@ -435,7 +439,7 @@ function applyExplicitMissingUnitRateSafeguard(
       ambiguity,
     ].slice(-4),
     questionsForMainAgent: [
-      ...output.questionsForMainAgent.filter((item) => !UNIT_RATE_TERM_PATTERN.test(item)),
+      ...output.questionsForMainAgent.filter((item) => !mentionsUnitRateText(item)),
       question,
     ].slice(-4),
     nextStepForMainAgent:

@@ -1,5 +1,5 @@
 import { FINNLP_AGENT_CONTRACT } from "./finnlpAgentContract.ts";
-import { analyzeFinancialArithmetic, type DeterministicFinancialChecks } from './finnlpArithmetic.ts';
+import { analyzeFinancialArithmetic, type DeterministicFinancialChecks, type DeterministicTaxTreatment } from './finnlpArithmetic.ts';
 import {
   isCredentialLikeString,
   isPersistableJson,
@@ -84,7 +84,7 @@ interface FinnlpFinancialReviewFinding {
   readonly assessment: FindingAssessment;
   readonly explanation: string;
   readonly sourceIds: readonly string[];
-  readonly basis?: 'deterministic_arithmetic' | 'reporting_period_context';
+  readonly basis?: 'deterministic_arithmetic' | 'reporting_period_context' | 'tax_treatment_context';
 }
 
 interface FinnlpFinancialAmbiguity {
@@ -454,6 +454,68 @@ function applyExplicitMissingUnitRateSafeguard(
   };
 }
 
+function applyDeterministicTaxTreatmentSafeguard(
+  output: FinnlpFinancialReviewOutput,
+  assessment: DeterministicTaxTreatment,
+): FinnlpFinancialReviewOutput {
+  if (assessment.questions.length === 0) return output;
+
+  const clarification = assessment.questions.join(' ');
+  const interpretations = assessment.warnings.slice(0, 4);
+  const canonicalFinding: FinnlpFinancialReviewFinding = {
+    statement: 'The supplied text does not establish the applicable GST/tax treatment.',
+    assessment: 'not_verifiable',
+    explanation: interpretations.join(' '),
+    sourceIds: [],
+    basis: 'tax_treatment_context',
+  };
+  const ambiguity: FinnlpFinancialAmbiguity = {
+    term: 'GST/tax treatment',
+    interpretations: interpretations.length > 0
+      ? interpretations
+      : ['The source does not provide enough information to establish the applicable tax treatment.'],
+    clarificationQuestion: clarification,
+  };
+
+  return {
+    ...output,
+    reviewStatus: 'insufficient_evidence',
+    assessmentSummary: [
+      output.assessmentSummary,
+      'GST/tax treatment remains unconfirmed. Matching subtotal and invoice-total values do not establish a zero-tax or no-tax treatment.',
+      ...assessment.warnings,
+    ].filter(Boolean).join(' ').slice(0, 1_000),
+    findings: [
+      ...output.findings.filter((finding) =>
+        !/\b(?:gst|vat|tax treatment|tax amount|tax rate|taxable base|reverse charge|zero[- ]rated|exempt(?:ion)?)\b/i.test(
+          finding.statement + ' ' + finding.explanation,
+        )),
+      canonicalFinding,
+    ].slice(-8),
+    ambiguities: [
+      ...output.ambiguities.filter((item) => item.term.toLowerCase() !== 'gst/tax treatment'),
+      ambiguity,
+    ].slice(-4),
+    questionsForMainAgent: [
+      ...output.questionsForMainAgent.filter((question) =>
+        !/\b(?:gst|vat|tax treatment|tax amount|tax rate|taxable base|reverse charge|zero[- ]rated|exempt(?:ion)?)\b/i.test(question)),
+      ...assessment.questions,
+    ].slice(-4),
+    nextStepForMainAgent: [
+      output.nextStepForMainAgent,
+      'Keep the GST/tax treatment unconfirmed. Verify the applicable treatment and source-stated taxable base, rate, and amount or supporting reason no tax applies; do not infer tax from matching subtotal and invoice total.',
+    ].filter(Boolean).join(' ').slice(0, 500),
+    handoffMessage: [
+      output.handoffMessage,
+      'FinNLP tax-treatment safeguard: the supplied text does not independently establish the applicable GST/tax treatment.',
+      ...assessment.warnings,
+      ...assessment.questions,
+      'Do not infer a zero tax amount, exemption, or tax treatment from matching invoice totals. Human review is required; no financial execution is approved.',
+    ].filter(Boolean).join(' ').slice(0, 2_800),
+    confidence: 'low',
+  };
+}
+
 export function applyDeterministicFinancialChecks(
   originalOutput: FinnlpFinancialReviewOutput,
   input: Pick<FinnlpFinancialReviewInput, 'claim' | 'draftAnswer' | 'evidence'>,
@@ -462,10 +524,11 @@ export function applyDeterministicFinancialChecks(
     input.claim,
     ...(input.evidence ?? []).flatMap((item) => [item.title, item.excerpt]),
   ].join('\n').replace(/\s+/g, ' ');
-  const output = applyExplicitMissingUnitRateSafeguard(originalOutput, sourceText);
+  const rateGuardedOutput = applyExplicitMissingUnitRateSafeguard(originalOutput, sourceText);
   const deterministicChecks = analyzeFinancialArithmetic(
     [input.claim, input.draftAnswer ?? ''].join('\n'),
   );
+  const output = applyDeterministicTaxTreatmentSafeguard(rateGuardedOutput, deterministicChecks.taxTreatment);
   if (deterministicChecks.calculations.length === 0 && deterministicChecks.contextWarnings.length === 0) {
     return { ...output, deterministicChecks };
   }
@@ -487,9 +550,10 @@ export function applyDeterministicFinancialChecks(
 
   // A provider narrative about these same calculations is superseded by the
   // deterministic result. Keep other language/evidence findings intact.
-  const relevantTerms = /arithmetic|gross profit|net sales|cost of goods sold|\bCOGS\b|operating profit|invoice total|subtotal|tax amount/i;
+  const relevantTerms = /arithmetic|gross profit|net sales|cost of goods sold|\bCOGS\b|operating profit|invoice total|subtotal|tax amount|\bGST\b|\bVAT\b|tax treatment|tax rate|taxable base|reverse charge|zero[- ]rated|exempt(?:ion)?/i;
   const retainedFindings = output.findings.filter((finding) =>
-    !relevantTerms.test(finding.statement) && !relevantTerms.test(finding.explanation));
+    finding.basis === 'tax_treatment_context' ||
+    (!relevantTerms.test(finding.statement) && !relevantTerms.test(finding.explanation)));
   const hasMultipleReportingPeriods = deterministicChecks.reportingPeriods.length > 1;
   const incompleteGrossProfitPeriods = deterministicChecks.periodCoverage.filter((coverage) =>
     coverage.hasGrossProfit && coverage.missingGrossProfitInputs.length > 0);

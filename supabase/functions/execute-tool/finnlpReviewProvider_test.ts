@@ -89,6 +89,9 @@ Deno.test('review provider uses only the configured HTTPS chat-completions endpo
   assertEquals(body.temperature, undefined, 'Reviewer leaves temperature at the selected model default');
   assert(body.messages[0].content.includes('not the primary planner'), 'Prompt must establish verifier-only role');
   assert(body.messages[0].content.includes('Never invent a source'), 'Prompt must prohibit invented citations');
+  assert(body.messages[0].content.includes('never interpret it as zero or invent a source-stated rate'), 'Prompt must preserve an explicitly missing unit rate');
+  assert(body.messages[0].content.includes('A ratio is not a source-stated unit rate'), 'Prompt must distinguish derived ratios from source rates');
+  assert(body.messages[0].content.includes('purchase order, contract, or rate card'), 'Prompt must request an authoritative source for a missing rate');
   assert(body.messages[1].content.includes('news-1'), 'Only supplied sources are passed');
   assert((result as { reviewStatus: string }).reviewStatus === 'supported_by_sources', 'Review JSON should be parsed');
   assertEquals(observations.length, 1, 'Provider call observation should be emitted');

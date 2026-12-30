@@ -59,10 +59,12 @@ describe('offline FinNLP golden-output evaluation — FIELD-02 missing unit rate
       expect(rawResult.passed.length + rawResult.failed.length).toBe(FINNLP_FIELD02_ASSERTION_IDS.length);
     });
 
-    it(`applies the production safeguard to ${fixture.id}`, () => {
+    it(`applies the production safeguard to ${fixture.id} without mutating source facts`, () => {
+      const sourceBefore = JSON.stringify(fixture.source);
       const guardedResult = evaluateGuardedFixture(fixture);
       expect(guardedResult.failed).toEqual([]);
       expect(guardedResult.passed).toHaveLength(FINNLP_FIELD02_ASSERTION_IDS.length);
+      expect(fixture.source).toEqual(JSON.parse(sourceBefore) as typeof fixture.source);
     });
   }
 

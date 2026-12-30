@@ -86,7 +86,7 @@ const amountPatterns: readonly {
   { key: 'operatingProfit', label: 'operating profit', pattern: /(?<!reported\s)\boperating\s+profit\b/gi },
   { key: 'subtotal', label: 'subtotal', pattern: /\bsubtotal\b/gi },
   { key: 'taxableAmount', label: 'taxable amount', pattern: /\b(?:taxable\s+amount|taxable\s+base)\b/gi },
-  { key: 'tax', label: 'tax amount', pattern: /\b(?:tax\s+amount|tax)(?!\s+rate)\b/gi },
+  { key: 'tax', label: 'tax amount', pattern: /\b(?:(?:GST|VAT)(?:\s+(?:amount|value|total))?|tax(?:\s+amount)?)(?!\s+rate)\b/gi },
   { key: 'discount', label: 'discount', pattern: /\bdiscount\b/gi },
   { key: 'shipping', label: 'shipping or delivery', pattern: /\b(?:shipping|delivery\s+charge)\b/gi },
   { key: 'invoiceTotal', label: 'invoice total', pattern: /\b(?:invoice\s+total|grand\s+total|total\s+amount|amount\s+due|total\s+due)\b/gi },
@@ -308,7 +308,7 @@ function analyzeTaxTreatment(
   const zeroRatedClaimed = /\bzero[- ]rated\b|\b(?:gst|vat|tax)\s+(?:rate\s*)?(?:is\s*)?0(?:\.0+)?\s*%/i.test(text) || taxRate === 0;
   const reverseChargeClaimed = /\b(?:reverse[- ]charge|rcm|recipient (?:is )?liable for (?:gst|vat|tax)|tax payable by (?:the )?recipient)\b/i.test(text);
   const noTaxClaimed = /\bno (?:gst|vat|tax)\b|\b(?:gst|vat|tax) (?:is )?(?:not applicable|not charged|not levied|nil|zero)\b/i.test(text);
-  const explicitlyUnspecified = /\b(?:gst|vat|tax)(?:\s+(?:amount|rate|details|treatment|applicability))?\s*(?:(?:is|are|was|were)\s*)?(?:not (?:specified|stated|provided|shown|listed|available|mentioned)|unspecified|unknown|missing|blank)\b/i.test(text);
+  const explicitlyUnspecified = /\b(?:gst|vat|tax)(?:\s+(?:amount|rate|details|treatment|applicability))?\s*[:=,-]?\s*(?:(?:is|are|was|were)\s*)?(?:not (?:specified|stated|provided|shown|listed|available|mentioned)|unspecified|unknown|missing|blank)\b/i.test(text);
   const hasTaxAmount = Boolean(amounts.tax);
   const hasTaxRate = taxRate !== null;
   const hasTaxableBase = Boolean(amounts.taxableAmount);

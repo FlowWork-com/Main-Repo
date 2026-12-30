@@ -124,6 +124,9 @@ jobs:
       - name: Offline planner evaluation
         run: npm run evaluate:planner
 
+      - name: Offline FinNLP evaluation
+        run: npm run evaluate:finnlp
+
       - name: Build
         run: npm run build
 

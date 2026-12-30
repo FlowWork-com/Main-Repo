@@ -111,10 +111,10 @@ export function analyzeFinancialArithmetic(text: string): DeterministicFinancial
   const tax = get('tax');
   const taxableAmount = get('taxableAmount');
   const taxRate = extractTaxRate(text);
-  const taxTreatment = analyzeTaxTreatment(text, { subtotal, tax, taxableAmount, invoiceTotal }, taxRate);
   const discount = get('discount');
   const shipping = get('shipping');
   const invoiceTotal = get('invoiceTotal');
+  const taxTreatment = analyzeTaxTreatment(text, { subtotal, tax, taxableAmount, invoiceTotal }, taxRate);
 
   if (grossSales && returns && netSales) {
     calculations.push(compareAmounts({

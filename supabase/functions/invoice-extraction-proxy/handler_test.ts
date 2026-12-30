@@ -363,6 +363,91 @@ Deno.test("recovers a non-truncated missing field from a printed table row witho
   assertStringIncludes(calls[0]?.url ?? "", "/ai/run/@cf/cloudflare/clairic");
 });
 
+Deno.test("recovers percentage-qualified GST from selectable text without a financial fallback call", async () => {
+  for (const gstLine of [
+    "GST (18%) INR 7,200.00",
+    "GST @ 18% INR 7,200.00",
+  ]) {
+    const conflictInput = {
+      ...input,
+      text: [
+        "Invoice # 204",
+        "Subtotal INR 40,000.00",
+        gstLine,
+        "Grand Total INR 42,700.00",
+        "Notes: Standard commercial invoice; delivery and service terms are agreed separately. ".repeat(6),
+      ].join("\\n"),
+    };
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const telemetry: Record<string, unknown>[] = [];
+    const fetcher: typeof fetch = async (inputValue, init) => {
+      const url = String(inputValue);
+      const body = JSON.parse(String(init?.body));
+      calls.push({ url, body });
+      if (calls.length === 1) {
+        const envelope = clairicEnvelope(String(body.state));
+        envelope.result.truncated = true;
+        const answers = envelope.result.answers as Record<string, unknown>;
+        answers["amount"] = scalarAnswer("number", 42700);
+        answers["subtotal"] = scalarAnswer("number", 40000);
+        answers["gstAmount"] = {
+          ...scalarAnswer("number", null),
+          p_null: 1,
+          confidence: 0,
+        };
+        return Response.json(envelope);
+      }
+      return Response.json({
+        choices: [{
+          finish_reason: "stop",
+          message: { content: JSON.stringify({ visualAmount: "₹47,200.00" }) },
+        }],
+      });
+    };
+    const handler = createInvoiceExtractionProxyHandler(
+      environment,
+      fetcher,
+      undefined,
+      (event) => telemetry.push({ ...event }),
+    );
+    const response = await handler(new Request("https://proxy.test/", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-flowwork-invoice-proxy-token": token,
+      },
+      body: JSON.stringify(conflictInput),
+    }));
+
+    assertEquals(response.status, 200);
+    const result = await response.json();
+    assertEquals(result.gstAmount, 7200);
+    assertEquals(result.amount, 42700);
+    assertEquals(calls.length, 2);
+    assertStringIncludes(calls[1]?.url ?? "", "/ai/v1/chat/completions");
+    const retryMessages = calls[1]?.body.messages as Array<{
+      role: string;
+      content: Array<{ type: string; text?: string }>;
+    }>;
+    const visualPrompt = retryMessages?.find((message) => message.role === "user")
+      ?.content.find((part) => part.type === "text")?.text ?? "";
+    assertStringIncludes(visualPrompt, "VISUAL-ONLY SINGLE-FIELD INVOICE OCR");
+    assertEquals(visualPrompt.includes("GST (18%)"), false);
+    assertEquals(visualPrompt.includes("Document text"), false);
+    const completion = telemetry.find((event) => event.event === "invoice_extraction_completed");
+    assertEquals(completion?.textRecoveredFinancialFields, ["gstAmount"]);
+    assertEquals(completion?.fallbackRecoveryAttempted, false);
+    assertEquals(completion?.fallbackRecoveredFinancialFields, []);
+    assertEquals(telemetry.some((event) => event.callRole === "financial_fallback"), false);
+    const visualAmount = result.visualObservations.find(
+      (item: Record<string, unknown>) => item.field === "amount",
+    );
+    assertEquals(visualAmount?.value, 47200);
+    assertEquals(visualAmount?.confidence, null);
+    assertEquals(visualAmount?.pNull, null);
+  }
+});
+
 Deno.test("normalizes numeric fallback strings and rejects prose when source text has no matching labels", async () => {
   const fallbackInput = {
     ...input,

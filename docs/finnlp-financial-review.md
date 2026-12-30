@@ -59,8 +59,16 @@ For ticker-backed reviews, the authenticated user's existing Finnhub connection 
 - A positive source assessment is not an investment recommendation or proof of the financial claim. Humans must verify material conclusions and resolve open questions.
 - A review result is not execution approval. The main agent must continue to use FlowWork's existing approved plan/run controls; verification remains separate.
 
+## Offline golden-output evaluation
+
+Run `npm run evaluate:finnlp` for the provider-independent FIELD-02 regression benchmark. The versioned synthetic dataset lives in `src/tools/finnlpEvaluationDataset.ts`; the evaluator lives in `src/tools/finnlpEvaluation.ts`.
+
+The harness passes provider-shaped fixture outputs through the production FinNLP output normalizer and deterministic financial-check stage, then scores seven invariants: missing unit-rate detection, ambiguity capture, an explicit source-rate clarification request, preservation of the original 3-hour / INR 1,500 line values, rejection of unsupported source-rate claims, qualification of any derived INR 500/hour ratio, and mandatory human review with no execution approval. It contains one positive case and four targeted negative cases (invented source rate, unlabelled derived rate, missing ambiguity, and missing clarification).
+
+The benchmark is offline and uses no provider credentials, live model requests, invoice files, or network calls. CI reports only aggregate counts and case IDs, not raw model output or invoice text. These results measure deterministic fixture coverage, not live model accuracy, provider quality, or production behavior. Live FinNLP evaluation remains a separate, explicitly authorized staging activity.
+
 ## Tests
 
-The unit tests cover bounded input, unsafe URLs/credential-like values, citation allow-listing, unverified-source labelling, ticker/date constraints, unavailable providers, and safe persistence evidence. Deno tests cover server-side configuration, a fixed configured endpoint, timeouts, provider status errors, and credential-safe failures.
+The unit tests cover bounded input, unsafe URLs/credential-like values, citation allow-listing, unverified-source labelling, ticker/date constraints, unavailable providers, and safe persistence evidence. The offline golden-output evaluation covers the FIELD-02 missing-rate behavior without a provider call. Deno tests cover server-side configuration, a fixed configured endpoint, timeouts, provider status errors, and credential-safe failures.
 
 No live financial review provider call is made in CI. A staging smoke test using a dedicated safe claim and explicitly configured reviewer/Finnhub credentials is still required to verify production provider behavior.

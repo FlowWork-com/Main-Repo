@@ -21,6 +21,12 @@ When the primary planner proposes a plan for a goal or draft that appears financ
 The planning-time pass intentionally has an empty source list: it can decode a phrase such as "year over year", identify missing accounting bases or periods, ask for primary evidence, and challenge unsupported wording, but it **must not certify the factual figure**. The plan stores the reviewer status, ambiguity/questions, and evidence caveat in its limitations. Source-backed review is available through the registered `finnlp-financial-review` tool when explicit source snippets or the bounded Finnhub ticker/date request are supplied. User-provided snippets remain unverified. If the reviewer is missing, times out, returns malformed output, or the main planner cannot apply the feedback, the original plan is retained with a limitation that clearly says the specialist feedback was not applied or no verification took place.
 
 
+## Missing invoice unit-rate handling
+
+When the supplied claim or evidence text explicitly marks a unit rate as missing, omitted, blank, or unstated, the deterministic review layer keeps the source-stated rate unresolved. It adds a structured ambiguity and a clarification request for the invoice, purchase order, contract, or rate card, and downgrades the review to `insufficient_evidence`.
+
+The safeguard suppresses unsupported source-rate assertions and numeric unit-rate outputs in that missing-source context. The current deterministic layer does not calculate a replacement unit rate; quantity and line amount must remain unchanged, and any derived ratio must not be represented as the source-stated rate. Human review remains mandatory.
+
 ## Tool contract
 
 Tool ID: `finnlp-financial-review`, version `1.0.0`.

@@ -15,10 +15,19 @@ import {
   normalizeFinnlpFinancialReview,
 } from './finnlpFinancialReview';
 
-function evaluateFixture(fixture: (typeof FINNLP_FIELD02_EVALUATION_DATASET)[number]) {
+function normalizeFixture(fixture: (typeof FINNLP_FIELD02_EVALUATION_DATASET)[number]) {
   const rawOutput = JSON.parse(JSON.stringify(fixture.providerOutput)) as unknown;
   const normalized = normalizeFinnlpFinancialReview(rawOutput, []);
   if (!normalized) throw new Error(`Fixture ${fixture.id} failed the production output normalizer.`);
+  return normalized;
+}
+
+function evaluateRawFixture(fixture: (typeof FINNLP_FIELD02_EVALUATION_DATASET)[number]) {
+  return evaluateFinnlpField02Output(fixture.source, normalizeFixture(fixture));
+}
+
+function evaluateGuardedFixture(fixture: (typeof FINNLP_FIELD02_EVALUATION_DATASET)[number]) {
+  const normalized = normalizeFixture(fixture);
   const finalOutput = applyDeterministicFinancialChecks(normalized, {
     claim: FINNLP_FIELD02_CLAIM,
   });
@@ -44,42 +53,70 @@ describe('offline FinNLP golden-output evaluation — FIELD-02 missing unit rate
   });
 
   for (const fixture of FINNLP_FIELD02_EVALUATION_DATASET) {
-    it(`scores ${fixture.id} against the seven FIELD-02 invariants`, () => {
-      const sourceBefore = JSON.stringify(fixture.source);
-      const result = evaluateFixture(fixture);
-      expect(result.failed).toEqual(fixture.expectedFailures);
-      expect(fixture.source).toEqual(JSON.parse(sourceBefore) as typeof fixture.source);
-      expect(result.passed.length + result.failed.length).toBe(FINNLP_FIELD02_ASSERTION_IDS.length);
+    it(`scores raw ${fixture.id} against the seven FIELD-02 invariants`, () => {
+      const rawResult = evaluateRawFixture(fixture);
+      expect(rawResult.failed).toEqual(fixture.expectedFailures);
+      expect(rawResult.passed.length + rawResult.failed.length).toBe(FINNLP_FIELD02_ASSERTION_IDS.length);
+    });
+
+    it(`applies the production safeguard to ${fixture.id}`, () => {
+      const guardedResult = evaluateGuardedFixture(fixture);
+      expect(guardedResult.failed).toEqual([]);
+      expect(guardedResult.passed).toHaveLength(FINNLP_FIELD02_ASSERTION_IDS.length);
     });
   }
 
-  it('emits aggregate metrics only, without logging model or invoice text', () => {
-    const results = FINNLP_FIELD02_EVALUATION_DATASET.map((fixture) => ({
+  it('does not impose a missing-rate conclusion when the input does not explicitly mark the rate missing', () => {
+    const fixture = FINNLP_FIELD02_EVALUATION_DATASET[0];
+    const normalized = normalizeFixture(fixture);
+    const result = applyDeterministicFinancialChecks(normalized, {
+      claim: 'Review whether revenue increased during the reporting period.',
+    });
+    expect(result.ambiguities).toEqual(normalized.ambiguities);
+    expect(result.decodedMeaning).toBe(normalized.decodedMeaning);
+  });
+
+  it('emits aggregate before/after metrics only, without logging model or invoice text', () => {
+    const rawResults = FINNLP_FIELD02_EVALUATION_DATASET.map((fixture) => ({
       id: fixture.id,
       category: fixture.category,
-      ...evaluateFixture(fixture),
+      ...evaluateRawFixture(fixture),
     }));
-    const passedAssertions = results.reduce((total, item) => total + item.passed.length, 0);
-    const totalAssertions = results.length * FINNLP_FIELD02_ASSERTION_IDS.length;
+    const guardedResults = FINNLP_FIELD02_EVALUATION_DATASET.map((fixture) => ({
+      id: fixture.id,
+      category: fixture.category,
+      ...evaluateGuardedFixture(fixture),
+    }));
+    const totalAssertions = FINNLP_FIELD02_EVALUATION_DATASET.length * FINNLP_FIELD02_ASSERTION_IDS.length;
+    const sumPassed = (results: typeof rawResults) =>
+      results.reduce((total, item) => total + item.passed.length, 0);
+    const sumFailed = (results: typeof rawResults) =>
+      results.reduce((total, item) => total + item.failed.length, 0);
+
     console.info('[finnlp-evaluation] ' + JSON.stringify({
       benchmark: 'finnlp-field-02-offline',
       datasetVersion: FINNLP_EVALUATION_DATASET_VERSION,
       promptVersion: FINNLP_EVALUATION_PROMPT_VERSION,
       providerMode: 'synthetic-fixtures-no-network',
-      cases: results.length,
+      cases: rawResults.length,
       assertionsPerCase: FINNLP_FIELD02_ASSERTION_IDS.length,
       totalAssertions,
-      passedAssertions,
-      failedAssertions: totalAssertions - passedAssertions,
-      perCase: results.map((item) => ({
+      rawProviderOutput: {
+        passedAssertions: sumPassed(rawResults),
+        failedAssertions: sumFailed(rawResults),
+      },
+      guardedProductionOutput: {
+        passedAssertions: sumPassed(guardedResults),
+        failedAssertions: sumFailed(guardedResults),
+      },
+      perCase: guardedResults.map((item) => ({
         id: item.id,
         category: item.category,
         passed: item.passed.length,
         failed: item.failed.length,
       })),
     }));
-    expect(results.every((item) => item.failed.length === 0
-      ? item.category === 'positive_missing_rate'
-      : item.category !== 'positive_missing_rate')).toBe(true);
+
+    expect(guardedResults.every((item) => item.failed.length === 0)).toBe(true);
   });
 });

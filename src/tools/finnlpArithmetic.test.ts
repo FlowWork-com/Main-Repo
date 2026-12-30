@@ -116,6 +116,94 @@ describe('deterministic FinNLP financial arithmetic', () => {
     }]);
   });
 
+  it('keeps GST unconfirmed when invoice subtotal and total match without tax details', () => {
+    const result = analyzeFinancialArithmetic([
+      'Invoice number: TEST-163',
+      'Subtotal: INR 1,500.00',
+      'GST: not specified',
+      'Invoice total: INR 1,500.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.taxTreatment).toMatchObject({
+      status: 'details_incomplete',
+      indicators: ['tax_details_missing'],
+    });
+    expect(result.taxTreatment.warnings.join(' ')).toContain(
+      'does not prove that tax is zero or not applicable',
+    );
+    expect(result.taxTreatment.questions.join(' ')).toContain(
+      'What GST/tax treatment applies',
+    );
+    expect(result.calculations.some((item) => item.id === 'tax-amount')).toBe(false);
+  });
+
+  it('keeps tax-inclusive totals from being taxed twice and asks for the source breakout', () => {
+    const result = analyzeFinancialArithmetic([
+      'Subtotal: INR 1,000',
+      'Taxable amount: INR 1,000',
+      'GST rate: 18%',
+      'GST amount: INR 180',
+      'Invoice total: INR 1,180',
+      'The invoice is tax-inclusive.',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.taxTreatment.indicators).toContain('tax_inclusive_claimed');
+    expect(result.taxTreatment.questions.join(' ')).toContain('do not add tax twice');
+    expect(result.calculations.some((item) => item.id === 'invoice-total')).toBe(false);
+    expect(result.calculations).toMatchObject([{
+      id: 'tax-amount',
+      status: 'consistent',
+      expectedAmount: 180,
+      reportedAmount: 180,
+    }]);
+  });
+
+  it('treats exemption, zero-rated, and reverse-charge wording as claims needing source verification', () => {
+    const exemption = analyzeFinancialArithmetic('GST exempt. Invoice total: INR 1,000.');
+    expect(exemption.taxTreatment.indicators).toContain('tax_exemption_claimed');
+    expect(exemption.taxTreatment.questions.join(' ')).toContain('exemption documentation');
+
+    const zeroRated = analyzeFinancialArithmetic('This invoice is zero-rated. Invoice total: INR 1,000.');
+    expect(zeroRated.taxTreatment.indicators).toContain('zero_rated_claimed');
+    expect(zeroRated.taxTreatment.questions.join(' ')).toContain('zero-rated treatment');
+
+    const reverseCharge = analyzeFinancialArithmetic('Reverse charge (RCM) applies. Invoice total: INR 1,000.');
+    expect(reverseCharge.taxTreatment.indicators).toContain('reverse_charge_claimed');
+    expect(reverseCharge.taxTreatment.questions.join(' ')).toContain('reverse-charge arrangement');
+  });
+
+  it('does not substitute invoice subtotal for an explicitly missing taxable base', () => {
+    const result = analyzeFinancialArithmetic([
+      'Subtotal: INR 1,000',
+      'GST rate: 18%',
+      'Tax amount: INR 180',
+      'Invoice total: INR 1,180',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.calculations.some((item) => item.id === 'tax-amount')).toBe(false);
+    expect(result.taxTreatment.warnings.join(' ')).toContain(
+      'A subtotal is not silently substituted for the taxable base',
+    );
+    expect(result.taxTreatment.questions.join(' ')).toContain('source-stated taxable base');
+  });
+
+  it('accepts an explicit zero-percent rate for arithmetic without treating it as independently verified', () => {
+    const result = analyzeFinancialArithmetic([
+      'Taxable amount: INR 1,000',
+      'GST rate: 0%',
+      'Tax amount: INR 0',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.taxTreatment.indicators).toContain('zero_rated_claimed');
+    expect(result.calculations).toMatchObject([{
+      id: 'tax-amount',
+      status: 'consistent',
+      expectedAmount: 0,
+      reportedAmount: 0,
+    }]);
+    expect(result.taxTreatment.questions.join(' ')).toContain('zero-rated treatment');
+  });
+
   it('refuses to calculate across explicitly different currencies', () => {
     const result = analyzeFinancialArithmetic([
       'Net sales: INR 96,000',

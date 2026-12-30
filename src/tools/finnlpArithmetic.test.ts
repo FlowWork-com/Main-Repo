@@ -144,7 +144,7 @@ describe('deterministic FinNLP financial arithmetic', () => {
       'GST rate: 18%',
       'GST amount: INR 180',
       'Invoice total: INR 1,180',
-      'The invoice is tax-inclusive.',
+      'The invoice amount is inclusive of GST.',
     ].join(String.fromCharCode(10)));
 
     expect(result.taxTreatment.indicators).toContain('tax_inclusive_claimed');

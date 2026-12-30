@@ -331,7 +331,7 @@ const MISSING_UNIT_RATE_STATUS_PATTERN =
 const UNIT_RATE_NUMERIC_PATTERN =
   /\b(?:unit[\s-]+rate|hourly\s+rate|rate\s+per\s+(?:unit|hour|hr)|per[-\s]?hour\s+rate)\b.{0,40}\b(?:INR|USD|EUR|GBP|AED|CAD|AUD|JPY|₹|\$|€|£)?\s*\d[\d,]*(?:\.\d+)?/i;
 const UNIT_RATE_PER_UNIT_AMOUNT_PATTERN =
-  /(?:\b(?:INR|USD|EUR|GBP|AED|CAD|AUD|JPY)\s*|[₹\$€£]\s*)?\d[\d,]*(?:\.\d+)?\s*(?:\/\s*|per\s+)(?:hour|hr|unit)\b/i;
+  /(?:\b(?:INR|USD|EUR|GBP|AED|CAD|AUD|JPY)\s*|[₹$€£]\s*)?\d[\d,]*(?:\.\d+)?\s*(?:\/\s*|per\s+)(?:hour|hr|unit)\b/i;
 const POSITIVE_SOURCE_RATE_ATTRIBUTION_PATTERN =
   /\b(?:invoice|source|document|contract|purchase\s+order|rate\s+card)\b.{0,100}?\b(says?|states?|lists?|shows?|specifies|quotes?|records?|bills?|charges?|sets?|stipulates|indicates)\b/gi;
 

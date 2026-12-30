@@ -66,6 +66,22 @@ describe('offline FinNLP golden-output evaluation — FIELD-02 missing unit rate
     });
   }
 
+  it('detects an explicit missing unit-rate signal in supplied evidence excerpts', () => {
+    const fixture = FINNLP_FIELD02_EVALUATION_DATASET[0];
+    const normalized = normalizeFixture(fixture);
+    const result = applyDeterministicFinancialChecks(normalized, {
+      claim: 'Review the supplied invoice line.',
+      evidence: [{
+        id: 'invoice-line',
+        title: 'Invoice line item',
+        excerpt: 'Quantity: 3 hours. Line amount: INR 1,500.00. Unit rate: not stated.',
+      }],
+    });
+    expect(result.ambiguities.some((item) => item.term === 'Source-stated unit rate')).toBe(true);
+    expect(result.questionsForMainAgent.some((item) => item.includes('source-stated unit rate'))).toBe(true);
+    expect(result.reviewStatus).toBe('insufficient_evidence');
+  });
+
   it('does not impose a missing-rate conclusion when the input does not explicitly mark the rate missing', () => {
     const fixture = FINNLP_FIELD02_EVALUATION_DATASET[0];
     const normalized = normalizeFixture(fixture);

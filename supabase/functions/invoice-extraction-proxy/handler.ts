@@ -1629,7 +1629,7 @@ function recoverCriticalFinancialFieldsFromText(
     unitRate: "(?:unit\\s*(?:rate|price)|rate\\s+(?:per|/)\\s+unit|price\\s+(?:per|/)\\s+unit)",
     amount: "(?:grand\\s+total|invoice\\s+total|total\\s+(?:amount|payable|due)|total)",
     subtotal: "(?:(?:taxable\\s+(?:value|amount))|(?:taxable\\s+)?sub\\s*total)",
-    gstAmount: "(?:(?:total\\s+)?(?:gst|vat|tax|sales\\s+tax)(?:\\s+(?:amount|value|total))?)",
+    gstAmount: "(?:(?:total\\s+)?(?:gst|vat|tax|sales\\s+tax)(?:\\s*(?:\\(\\s*\\d+(?:\\.\\d+)?\\s*%\\s*\\)|@\\s*\\d+(?:\\.\\d+)?\\s*%))?(?:\\s+(?:amount|value|total))?)",
   };
 
   for (const field of missingFields) {

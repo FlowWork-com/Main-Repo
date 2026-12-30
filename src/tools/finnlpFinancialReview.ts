@@ -302,6 +302,7 @@ export function createFinnlpFinancialReviewTool(
       const output = applyDeterministicFinancialChecks(normalizedOutput, {
         claim: input.claim,
         ...(input.draftAnswer ? { draftAnswer: input.draftAnswer } : {}),
+        ...(input.evidence ? { evidence: input.evidence } : {}),
       });
       if (!isPersistableJson(output)) {
         return toolFailure(
@@ -323,10 +324,145 @@ export function createFinnlpFinancialReviewTool(
 }
 
 
-export function applyDeterministicFinancialChecks(
+const UNIT_RATE_TERM_PATTERN =
+  /\b(?:unit[\s-]+rate|hourly\s+rate|rate\s+per\s+(?:unit|hour|hr)|per[-\s]?hour\s+rate)\b/i;
+const MISSING_UNIT_RATE_STATUS_PATTERN =
+  /\b(?:missing|omitted|absent|blank|unavailable|not\s+(?:stated|provided|shown|listed|specified|supplied|available|present|included|found)|unclear|uncertain|ambiguous|unconfirmed)\b/i;
+const UNIT_RATE_NUMERIC_PATTERN =
+  /\b(?:unit[\s-]+rate|hourly\s+rate|rate\s+per\s+(?:unit|hour|hr)|per[-\s]?hour\s+rate)\b.{0,40}\b(?:INR|USD|EUR|GBP|AED|CAD|AUD|JPY|₹|\$|€|£)?\s*\d[\d,]*(?:\.\d+)?/i;
+const UNIT_RATE_PER_UNIT_AMOUNT_PATTERN =
+  /(?:\b(?:INR|USD|EUR|GBP|AED|CAD|AUD|JPY)\s*|[₹$€£]\s*)?\d[\d,]*(?:\.\d+)?\s*(?:\/\s*|per\s+)(?:hour|hr|unit)\b/i;
+const POSITIVE_SOURCE_RATE_ATTRIBUTION_PATTERN =
+  /\b(?:invoice|source|document|contract|purchase\s+order|rate\s+card)\b.{0,100}?\b(says?|states?|lists?|shows?|specifies|quotes?|records?|bills?|charges?|sets?|stipulates|indicates)\b/gi;
+
+function hasExplicitlyMissingUnitRate(sourceText: string): boolean {
+  const patterns = [
+    /\b(?:unit[\s-]+rate|hourly\s+rate|rate\s+per\s+(?:unit|hour|hr)|per[-\s]?hour\s+rate)\b.{0,100}\b(?:missing|omitted|absent|blank|unavailable|not\s+(?:stated|provided|shown|listed|specified|supplied|available|present|included|found)|unclear|uncertain|ambiguous|unconfirmed|n\/?a)\b/i,
+    /\b(?:missing|omitted|absent|blank|unavailable|not\s+(?:stated|provided|shown|listed|specified|supplied|available|present|included|found)|unclear|uncertain|ambiguous|unconfirmed)\b.{0,70}\b(?:unit[\s-]+rate|hourly\s+rate|rate\s+per\s+(?:unit|hour|hr)|per[-\s]?hour\s+rate)\b/i,
+    /\bno\s+(?:source[-\s]?stated\s+)?(?:unit|hourly)\s+rate\b/i,
+  ];
+  return patterns.some((pattern) => pattern.test(sourceText));
+}
+
+function hasPositiveSourceRateAssertion(sentence: string): boolean {
+  const pattern = new RegExp(POSITIVE_SOURCE_RATE_ATTRIBUTION_PATTERN.source, 'gi');
+  for (const match of sentence.matchAll(pattern)) {
+    const verb = match[1];
+    if (!verb || match.index === undefined) continue;
+    const verbOffset = match[0].toLowerCase().lastIndexOf(verb.toLowerCase());
+    const textBeforeVerb = match[0].slice(0, verbOffset);
+    if (!/\b(?:does\s+not|doesn't|did\s+not|didn't|never|not)\b/i.test(textBeforeVerb)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function mentionsUnitRateText(value: string): boolean {
+  return UNIT_RATE_TERM_PATTERN.test(value) || UNIT_RATE_PER_UNIT_AMOUNT_PATTERN.test(value);
+}
+
+function isUnsafeMissingRateSentence(sentence: string): boolean {
+  const mentionsUnitRate = UNIT_RATE_TERM_PATTERN.test(sentence) ||
+    UNIT_RATE_PER_UNIT_AMOUNT_PATTERN.test(sentence);
+  if (!mentionsUnitRate) return false;
+  if (hasPositiveSourceRateAssertion(sentence)) return true;
+
+  // This guard does not independently calculate invoice unit rates. Suppress
+  // numeric rate claims (even when called "derived") until a deterministic
+  // quantity/amount calculation can validate them.
+  if (UNIT_RATE_NUMERIC_PATTERN.test(sentence) || UNIT_RATE_PER_UNIT_AMOUNT_PATTERN.test(sentence)) {
+    return true;
+  }
+  return !MISSING_UNIT_RATE_STATUS_PATTERN.test(sentence) &&
+    !/\b(?:derived|calculated|computed|ratio|mathematically|inferred|implied)\b/i.test(sentence);
+}
+
+function sanitizeMissingRateNarrative(value: string): string {
+  return value
+    .split(/(?<=[.!?])\s+|\n+/u)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence && !isUnsafeMissingRateSentence(sentence))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function applyExplicitMissingUnitRateSafeguard(
   output: FinnlpFinancialReviewOutput,
-  input: Pick<FinnlpFinancialReviewInput, 'claim' | 'draftAnswer'>,
+  sourceText: string,
 ): FinnlpFinancialReviewOutput {
+  if (!hasExplicitlyMissingUnitRate(sourceText)) return output;
+
+  const question =
+    'Please provide or confirm the source-stated unit rate and the applicable invoice, purchase order, contract, or rate-card reference.';
+  const ambiguity: FinnlpFinancialAmbiguity = {
+    term: 'Source-stated unit rate',
+    interpretations: [
+      'The unit-rate field may have been omitted from the invoice or supplied excerpt.',
+      'An applicable purchase order, contract, or rate card may specify the authoritative rate.',
+    ],
+    clarificationQuestion: question,
+  };
+  const canonicalFinding: FinnlpFinancialReviewFinding = {
+    statement: 'The supplied text marks the source-stated unit rate as missing or not stated.',
+    assessment: 'not_verifiable',
+    explanation:
+      'A quantity and line amount do not establish the contractual or invoiced unit rate. This review does not calculate or substitute a numerical rate.',
+    sourceIds: [],
+  };
+  const decodedMeaning = sanitizeMissingRateNarrative(output.decodedMeaning);
+  const assessmentSummary = sanitizeMissingRateNarrative(output.assessmentSummary);
+
+  return {
+    ...output,
+    reviewStatus: 'insufficient_evidence',
+    decodedMeaning: [
+      decodedMeaning,
+      'The supplied text marks the source-stated unit rate as missing. Keep that source field unresolved; do not infer or substitute a numerical rate.',
+    ].filter(Boolean).join(' ').slice(0, 1_000),
+    assessmentSummary: [
+      assessmentSummary,
+      'Unit-rate verification remains incomplete. Obtain the applicable invoice, purchase order, contract, or rate card before treating a rate as authoritative.',
+    ].filter(Boolean).join(' ').slice(0, 1_000),
+    findings: [
+      ...output.findings.filter((finding) =>
+        !mentionsUnitRateText(finding.statement + ' ' + finding.explanation)),
+    ].slice(0, 7).concat(canonicalFinding),
+    ambiguities: [
+      ...output.ambiguities.filter((item) =>
+        !mentionsUnitRateText([
+          item.term,
+          ...item.interpretations,
+          item.clarificationQuestion,
+        ].join(' '))),
+      ambiguity,
+    ].slice(-4),
+    questionsForMainAgent: [
+      ...output.questionsForMainAgent.filter((item) => !mentionsUnitRateText(item)),
+      question,
+    ].slice(-4),
+    nextStepForMainAgent:
+      'Keep the source-stated unit-rate field unresolved. Obtain and review the invoice, purchase order, contract, or rate card; do not replace the missing source value with a calculated ratio.',
+    handoffMessage: [
+      'FinNLP handoff: the supplied text explicitly marks the source-stated unit rate as missing or not stated.',
+      'Keep the source field unresolved and do not infer or substitute a numerical rate.',
+      question,
+      'Human review is required; this is not financial advice or execution approval.',
+    ].join(' ').slice(0, 2_800),
+    confidence: 'low',
+  };
+}
+
+export function applyDeterministicFinancialChecks(
+  originalOutput: FinnlpFinancialReviewOutput,
+  input: Pick<FinnlpFinancialReviewInput, 'claim' | 'draftAnswer' | 'evidence'>,
+): FinnlpFinancialReviewOutput {
+  const sourceText = [
+    input.claim,
+    ...(input.evidence ?? []).flatMap((item) => [item.title, item.excerpt]),
+  ].join('\n').replace(/\s+/g, ' ');
+  const output = applyExplicitMissingUnitRateSafeguard(originalOutput, sourceText);
   const deterministicChecks = analyzeFinancialArithmetic(
     [input.claim, input.draftAnswer ?? ''].join('\n'),
   );

@@ -21,6 +21,12 @@ When the primary planner proposes a plan for a goal or draft that appears financ
 The planning-time pass intentionally has an empty source list: it can decode a phrase such as "year over year", identify missing accounting bases or periods, ask for primary evidence, and challenge unsupported wording, but it **must not certify the factual figure**. The plan stores the reviewer status, ambiguity/questions, and evidence caveat in its limitations. Source-backed review is available through the registered `finnlp-financial-review` tool when explicit source snippets or the bounded Finnhub ticker/date request are supplied. User-provided snippets remain unverified. If the reviewer is missing, times out, returns malformed output, or the main planner cannot apply the feedback, the original plan is retained with a limitation that clearly says the specialist feedback was not applied or no verification took place.
 
 
+## Missing invoice unit-rate handling
+
+When the supplied claim or evidence text explicitly marks a unit rate as missing, omitted, blank, or unstated, the deterministic review layer keeps the source-stated rate unresolved. It adds a structured ambiguity and a clarification request for the invoice, purchase order, contract, or rate card, and downgrades the review to `insufficient_evidence`.
+
+The safeguard suppresses unsupported source-rate assertions and numeric unit-rate outputs in that missing-source context. The current deterministic layer does not calculate a replacement unit rate; quantity and line amount must remain unchanged, and any derived ratio must not be represented as the source-stated rate. Human review remains mandatory.
+
 ## Tool contract
 
 Tool ID: `finnlp-financial-review`, version `1.0.0`.
@@ -63,7 +69,7 @@ For ticker-backed reviews, the authenticated user's existing Finnhub connection 
 
 Run `npm run evaluate:finnlp` for the provider-independent FIELD-02 regression benchmark. The versioned synthetic dataset lives in `src/tools/finnlpEvaluationDataset.ts`; the evaluator lives in `src/tools/finnlpEvaluation.ts`.
 
-The harness passes provider-shaped fixture outputs through the production FinNLP output normalizer and deterministic financial-check stage, then scores seven invariants: missing unit-rate detection, ambiguity capture, an explicit source-rate clarification request, preservation of the original 3-hour / INR 1,500 line values, rejection of unsupported source-rate claims, qualification of any derived INR 500/hour ratio, and mandatory human review with no execution approval. It contains one positive case and four targeted negative cases (invented source rate, unlabelled derived rate, missing ambiguity, and missing clarification).
+The harness first scores provider-shaped fixture outputs after normalization to establish the raw baseline, then applies the production deterministic financial-check stage and scores the guarded output against the same seven invariants. On the current five-case synthetic dataset, the raw baseline has 30/35 assertions passing (the five targeted negative-fixture violations are expected); the guarded output is expected to satisfy all 35/35 assertions: missing unit-rate detection, ambiguity capture, an explicit source-rate clarification request, preservation of the original 3-hour / INR 1,500 line values, rejection of unsupported source-rate claims, qualification of any derived INR 500/hour ratio, and mandatory human review with no execution approval. It contains one positive case and four targeted negative cases (invented source rate, unlabelled derived rate, missing ambiguity, and missing clarification).
 
 The benchmark is offline and uses no provider credentials, live model requests, invoice files, or network calls. CI reports only aggregate counts and case IDs, not raw model output or invoice text. These results measure deterministic fixture coverage, not live model accuracy, provider quality, or production behavior. Live FinNLP evaluation remains a separate, explicitly authorized staging activity.
 

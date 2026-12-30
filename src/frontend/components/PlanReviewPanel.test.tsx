@@ -7,7 +7,7 @@ afterEach(cleanup);
 
 const taskId = '43000000-0000-4000-8000-000000000001';
 
-function savedPlan(decision: 'proposed' | 'accepted' | 'rejected' = 'proposed') {
+function savedPlan(decision: 'proposed' | 'accepted' | 'rejected' = 'proposed', includeClarifications = false) {
   return {
     id: '53000000-0000-4000-8000-000000000001',
     version: 1,
@@ -33,12 +33,16 @@ function savedPlan(decision: 'proposed' | 'accepted' | 'rejected' = 'proposed') 
       version: 1,
       validationStatus: 'valid',
       limitations: [],
+      clarifications: includeClarifications ? [
+        { id: 'finnlp-1', term: 'GST rate', question: 'What GST rate is established by the source evidence?', decision: 'pending', answer: null, applied: false, appliedAt: null },
+        { id: 'finnlp-2', term: 'Tax treatment', question: 'Does source evidence establish an exemption or reverse-charge treatment?', decision: 'pending', answer: null, applied: false, appliedAt: null },
+      ] : [],
     },
   };
 }
 
-function createClient(initialDecision: 'proposed' | 'accepted' | 'rejected' = 'proposed') {
-  let record: ReturnType<typeof savedPlan> | null = savedPlan(initialDecision);
+function createClient(initialDecision: 'proposed' | 'accepted' | 'rejected' = 'proposed', includeClarifications = false) {
+  let record: ReturnType<typeof savedPlan> | null = savedPlan(initialDecision, includeClarifications);
   const runId = '54000000-0000-4000-8000-000000000001';
   let hasRun = false;
   const from = vi.fn((table: string) => {
@@ -66,6 +70,32 @@ function createClient(initialDecision: 'proposed' | 'accepted' | 'rejected' = 'p
   const rpc = vi.fn(async (name: string, args: Record<string, unknown>) => {
     if (name === 'decide_workflow_plan' && record) {
       record = { ...record, decision: args.p_decision as 'accepted' | 'rejected' };
+    }
+    if (name === 'decide_workflow_plan_clarification' && record) {
+      const id = String(args.p_clarification_id);
+      const decision = args.p_decision as 'answered' | 'ignored';
+      record = {
+        ...record,
+        plan: {
+          ...record.plan,
+          clarifications: record.plan.clarifications.map((item) => item.id === id
+            ? { ...item, decision, answer: typeof args.p_answer === 'string' ? args.p_answer : null, applied: false, appliedAt: null }
+            : item),
+        },
+      };
+    }
+    if (name === 'apply_workflow_plan_clarifications' && record) {
+      record = {
+        ...record,
+        plan: {
+          ...record.plan,
+          clarifications: record.plan.clarifications.map((item) => ({
+            ...item,
+            applied: true,
+            appliedAt: '2026-12-30T19:00:00.000Z',
+          })),
+        },
+      };
     }
     if (name === 'start_workflow_plan_run') {
       hasRun = true;
@@ -101,6 +131,48 @@ describe('PlanReviewPanel', () => {
     render(<PlanReviewPanel client={client} canAccessWorkspace taskId={taskId} taskStatus="Planning" taskTitle="Task" />);
     expect(await screen.findByText('Plan v1: accepted')).toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('renders persisted FinNLP questions and saves answers, ignores, and applied decisions', async () => {
+    const { client, rpc } = createClient('proposed', true);
+    const view = render(
+      <PlanReviewPanel client={client} canAccessWorkspace taskId={taskId} taskStatus="Planning" taskTitle="Task" />,
+    );
+
+    expect(await screen.findByText('What GST rate is established by the source evidence?')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Answer for GST rate'), {
+      target: { value: 'The purchase order states an 18% GST rate.' },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save answer' })[0]);
+    expect(await screen.findByText('Answer saved')).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Ignore' })[1]);
+    expect(await screen.findByText('Ignored — remains unresolved')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply decisions' }));
+    expect(await screen.findByText('Clarification decisions have been saved to this plan. Ignored items remain unresolved.')).toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledWith('decide_workflow_plan_clarification', {
+      p_plan_id: '53000000-0000-4000-8000-000000000001',
+      p_clarification_id: 'finnlp-1',
+      p_decision: 'answered',
+      p_answer: 'The purchase order states an 18% GST rate.',
+    });
+    expect(rpc).toHaveBeenCalledWith('decide_workflow_plan_clarification', {
+      p_plan_id: '53000000-0000-4000-8000-000000000001',
+      p_clarification_id: 'finnlp-2',
+      p_decision: 'ignored',
+      p_answer: null,
+    });
+    expect(rpc).toHaveBeenCalledWith('apply_workflow_plan_clarifications', {
+      p_plan_id: '53000000-0000-4000-8000-000000000001',
+    });
+    expect(screen.getByText(/Ignored — remains unresolved/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Apply decisions' })).not.toBeInTheDocument();
+
+    view.unmount();
+    render(<PlanReviewPanel client={client} canAccessWorkspace taskId={taskId} taskStatus="Planning" taskTitle="Task" />);
+    expect(await screen.findByText('Clarification decisions have been saved to this plan. Ignored items remain unresolved.')).toBeInTheDocument();
+    expect(screen.getByText('The purchase order states an 18% GST rate.')).toBeInTheDocument();
   });
 
   it('starts a durable run and dispatches the bounded worker after one explicit start action', async () => {

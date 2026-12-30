@@ -67,6 +67,18 @@ export interface PlanStep {
   readonly validation: PlanStepValidation;
 }
 
+export type PlanClarificationDecision = 'pending' | 'answered' | 'ignored';
+
+export interface PlanClarification {
+  readonly id: string;
+  readonly term: string;
+  readonly question: string;
+  readonly decision: PlanClarificationDecision;
+  readonly answer: string | null;
+  readonly applied: boolean;
+  readonly appliedAt: string | null;
+}
+
 export interface WorkflowPlan {
   readonly id: string;
   readonly taskId: string;
@@ -78,6 +90,7 @@ export interface WorkflowPlan {
   readonly version: number;
   readonly validationStatus: PlanValidationStatus;
   readonly limitations: readonly string[];
+  readonly clarifications?: readonly PlanClarification[];
 }
 
 export class PlannerError extends Error {
@@ -264,6 +277,47 @@ function normalizePlan(raw: unknown): WorkflowPlan {
     version,
     validationStatus: normalizeStatus(record.validationStatus),
     limitations,
+    clarifications: normalizePlanClarifications(record.clarifications),
+  });
+}
+
+function normalizePlanClarifications(value: unknown): readonly PlanClarification[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 8) {
+    throw createPlannerError('INVALID_RESPONSE', 'Plan clarifications must be a bounded array.');
+  }
+  return value.map((entry, index) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} is invalid.`);
+    }
+    const record = entry as Record<string, unknown>;
+    const id = sanitizeField(readRequiredString(record.id, `clarification ${index + 1} id`), 80);
+    const term = sanitizeField(readRequiredString(record.term, `clarification ${index + 1} term`), 120);
+    const question = sanitizeField(readRequiredString(record.question, `clarification ${index + 1} question`), 600);
+    const decision = record.decision === undefined ? 'pending' : record.decision;
+    if (decision !== 'pending' && decision !== 'answered' && decision !== 'ignored') {
+      throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} decision is invalid.`);
+    }
+    const answer = record.answer === undefined || record.answer === null
+      ? null
+      : typeof record.answer === 'string' ? sanitizeField(record.answer, 2_000) : null;
+    if (record.answer !== undefined && record.answer !== null && answer === null) {
+      throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} answer is invalid.`);
+    }
+    if ((decision === 'answered') !== Boolean(answer?.trim())) {
+      throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} answer does not match its decision.`);
+    }
+    const applied = record.applied === true;
+    const appliedAt = record.appliedAt === undefined || record.appliedAt === null
+      ? null
+      : typeof record.appliedAt === 'string' ? sanitizeField(record.appliedAt, 80) : null;
+    if (record.appliedAt !== undefined && record.appliedAt !== null && appliedAt === null) {
+      throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} applied timestamp is invalid.`);
+    }
+    if (applied && (!appliedAt || decision === 'pending')) {
+      throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} applied state is invalid.`);
+    }
+    return Object.freeze({ id, term, question, decision, answer, applied, appliedAt });
   });
 }
 

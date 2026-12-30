@@ -302,6 +302,7 @@ export function createFinnlpFinancialReviewTool(
       const output = applyDeterministicFinancialChecks(normalizedOutput, {
         claim: input.claim,
         ...(input.draftAnswer ? { draftAnswer: input.draftAnswer } : {}),
+        ...(input.evidence ? { evidence: input.evidence } : {}),
       });
       if (!isPersistableJson(output)) {
         return toolFailure(
@@ -358,7 +359,9 @@ function hasPositiveSourceRateAssertion(sentence: string): boolean {
 }
 
 function isUnsafeMissingRateSentence(sentence: string): boolean {
-  if (!UNIT_RATE_TERM_PATTERN.test(sentence)) return false;
+  const mentionsUnitRate = UNIT_RATE_TERM_PATTERN.test(sentence) ||
+    UNIT_RATE_PER_UNIT_AMOUNT_PATTERN.test(sentence);
+  if (!mentionsUnitRate) return false;
   if (hasPositiveSourceRateAssertion(sentence)) return true;
 
   // This guard does not independently calculate invoice unit rates. Suppress
@@ -421,8 +424,7 @@ function applyExplicitMissingUnitRateSafeguard(
     findings: [
       ...output.findings.filter((finding) =>
         !UNIT_RATE_TERM_PATTERN.test(finding.statement + ' ' + finding.explanation)),
-      canonicalFinding,
-    ].slice(0, 8),
+    ].slice(0, 7).concat(canonicalFinding),
     ambiguities: [
       ...output.ambiguities.filter((item) =>
         !UNIT_RATE_TERM_PATTERN.test([
@@ -455,7 +457,7 @@ export function applyDeterministicFinancialChecks(
   const sourceText = [
     input.claim,
     ...(input.evidence ?? []).flatMap((item) => [item.title, item.excerpt]),
-  ].join('\n');
+  ].join('\n').replace(/\s+/g, ' ');
   const output = applyExplicitMissingUnitRateSafeguard(originalOutput, sourceText);
   const deterministicChecks = analyzeFinancialArithmetic(
     [input.claim, input.draftAnswer ?? ''].join('\n'),

@@ -27,6 +27,20 @@ When the supplied claim or evidence text explicitly marks a unit rate as missing
 
 The safeguard suppresses unsupported source-rate assertions and numeric unit-rate outputs in that missing-source context. The current deterministic layer does not calculate a replacement unit rate; quantity and line amount must remain unchanged, and any derived ratio must not be represented as the source-stated rate. Human review remains mandatory.
 
+## GST / tax-treatment review
+
+The deterministic financial-review layer separately assesses GST/VAT/tax treatment. It does not infer that tax is zero or not applicable because the subtotal and invoice total match.
+
+It flags incomplete invoice tax details and asks for the source basis. It distinguishes tax-inclusive wording, tax-exclusive wording, exemption claims, zero-rated claims, reverse-charge claims, explicit no-tax claims, and conflicting treatment statements. These are treated as claims requiring source review, not as proof that a legal or tax treatment is valid. In particular, reverse charge does not imply that the supplier-side tax amount can simply be assumed to be zero.
+
+Tax arithmetic is only checked when the source explicitly provides a taxable base, an applicable rate, and a reported tax amount. The subtotal is never silently substituted for the taxable base. An explicit 0% rate can be used in the arithmetic comparison, but zero-rated treatment still requires supporting source evidence. Tax-inclusive totals are not recomputed by adding tax a second time.
+
+When treatment remains unresolved, FinNLP returns \`insufficient_evidence\`, records a GST/tax-treatment ambiguity, asks targeted clarification questions, preserves source amounts, and retains mandatory human review with no execution approval.
+
+## Offline GST / tax-treatment evaluation
+
+Run \`npm run evaluate:finnlp\` to execute both the FIELD-02 missing-unit-rate benchmark and the FIELD-03 tax-treatment golden cases. FIELD-03 covers missing GST with matching subtotal/total, tax-inclusive invoices, exemption claims, zero-rated claims including explicit 0% arithmetic, reverse-charge claims, missing taxable bases, and conflicting exemption/tax-amount statements. These are synthetic deterministic regression cases; they do not validate a supplier's legal tax treatment or replace jurisdiction-specific professional review.
+
 ## Tool contract
 
 Tool ID: `finnlp-financial-review`, version `1.0.0`.

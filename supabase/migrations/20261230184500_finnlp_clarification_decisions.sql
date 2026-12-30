@@ -182,6 +182,36 @@ begin
 end;
 $$;
 
+create or replace function public.enforce_workflow_plan_clarifications_before_accept()
+returns trigger
+language plpgsql
+set search_path = pg_catalog, public, pg_temp
+as $
+begin
+  if new.decision = 'accepted'
+    and old.decision is distinct from 'accepted'
+    and jsonb_typeof(new.plan->'clarifications') = 'array'
+    and exists (
+      select 1
+      from jsonb_array_elements(new.plan->'clarifications') as item(value)
+      where coalesce(item.value->>'decision', 'pending') not in ('answered', 'ignored')
+        or coalesce((item.value->>'applied')::boolean, false) is not true
+    ) then
+    raise exception 'Plan clarifications must be applied before acceptance.'
+      using errcode = '22023';
+  end if;
+  return new;
+end;
+$;
+
+create trigger workflow_plans_require_applied_clarifications
+before update of decision on public.workflow_plans
+for each row
+execute function public.enforce_workflow_plan_clarifications_before_accept();
+
+revoke all on function public.enforce_workflow_plan_clarifications_before_accept()
+  from public, anon, authenticated;
+
 revoke all on function public.decide_workflow_plan_clarification(uuid, text, text, text)
   from public, anon;
 revoke all on function public.apply_workflow_plan_clarifications(uuid)

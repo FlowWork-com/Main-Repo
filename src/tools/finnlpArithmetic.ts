@@ -200,7 +200,7 @@ export function analyzeFinancialArithmetic(text: string): DeterministicFinancial
   }
 
   const hasUnitemizedInvoiceCharges = /\b(?:other\s+charges|service\s+charge|handling\s+charge|freight|surcharge)\b/i.test(text);
-  const taxAlreadyIncluded = /\b(?:tax[- ]inclusive|inclusive\s+of\s+tax|tax\s+included\s+in\s+(?:the\s+)?subtotal)\b/i.test(text);
+  const taxAlreadyIncluded = /\b(?:tax[- ]inclusive|inclusive\s+of\s+(?:gst|vat|tax)|(?:gst|vat|tax)\s+included\s+in\s+(?:the\s+)?(?:subtotal|total|price))\b/i.test(text);
   if (subtotal && tax && invoiceTotal && !hasUnitemizedInvoiceCharges && !taxAlreadyIncluded) {
     const operands: ParsedAmount[] = [subtotal, tax];
     let expected = subtotal.amount + tax.amount;
@@ -316,9 +316,11 @@ function analyzeTaxTreatment(
   const taxDetailsMissing = explicitlyUnspecified || (invoiceContext && !explicitTaxDetail) ||
     Boolean(invoiceContext && (hasTaxAmount || hasTaxRate) && !(hasTaxAmount && hasTaxRate && hasTaxableBase));
   const treatmentClaims = [taxInclusive, taxExclusive, exemptionClaimed, zeroRatedClaimed, reverseChargeClaimed, noTaxClaimed].filter(Boolean).length;
+  const positiveTaxEvidence = Boolean(amounts.tax && amounts.tax.amount > 0) ||
+    (taxRate !== null && taxRate > 0);
   const conflicts = (taxInclusive && taxExclusive) ||
     (exemptionClaimed && zeroRatedClaimed) ||
-    ((exemptionClaimed || zeroRatedClaimed || noTaxClaimed) && Boolean(amounts.tax && amounts.tax.amount > 0));
+    ((exemptionClaimed || zeroRatedClaimed || noTaxClaimed) && positiveTaxEvidence);
 
   const indicators: TaxTreatmentIndicator[] = [];
   if (hasTaxAmount) indicators.push('tax_amount_reported');

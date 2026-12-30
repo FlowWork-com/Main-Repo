@@ -378,6 +378,16 @@ function readSafeClairicAnswerDiagnostics(
   };
 }
 
+function readSafeClairicUsageCount(
+  usage: Record<string, unknown>,
+  key: string,
+): number | null {
+  const value = usage[key];
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
 function summarizeSafeProviderDiagnostics(
   envelope: unknown,
   result: Record<string, unknown> | null,
@@ -840,6 +850,27 @@ export function createInvoiceExtractionProxyHandler(
 
       const result = isRecord(envelope) && isRecord(envelope["result"]) ? envelope["result"] : {};
       const usage = isRecord(result["usage"]) ? result["usage"] : {};
+      const primaryAnswers = isRecord(result["answers"]) ? result["answers"] : {};
+      const primaryFieldDiagnostics: Record<
+        string,
+        SafeClairicAnswerDiagnostics & { answerPresent: boolean }
+      > = {};
+      for (const fieldName of Object.keys(selectInvoiceFields(input))) {
+        const answer = primaryAnswers[fieldName];
+        primaryFieldDiagnostics[fieldName] = isRecord(answer)
+          ? { answerPresent: true, ...readSafeClairicAnswerDiagnostics(answer) }
+          : {
+              answerPresent: false,
+              valid: null,
+              complete: null,
+              confidence: null,
+              pNull: null,
+              failureReason: "answer_missing_or_not_object",
+              decoderType: null,
+              decoderCode: null,
+              decoderKeys: [],
+            };
+      }
       const finalExtracted: Record<string, unknown> = { ...extracted };
       const visualObservations: Record<string, unknown>[] =
         input.images.length > 0 && Array.isArray(finalExtracted["visualObservations"])
@@ -1363,7 +1394,13 @@ export function createInvoiceExtractionProxyHandler(
           primaryInferenceDurationMs,
           financialRecoveryDurationMs,
           llamaFallbackDurationMs,
-          passes: typeof usage["passes"] === "number" ? usage["passes"] : null,
+          passes: readSafeClairicUsageCount(usage, "passes"),
+          usageStateTokens: readSafeClairicUsageCount(usage, "state_tokens"),
+          usageImageTokens: readSafeClairicUsageCount(usage, "image_tokens"),
+          usageSchemaTokens: readSafeClairicUsageCount(usage, "schema_tokens"),
+          usageInputTokens: readSafeClairicUsageCount(usage, "input_tokens"),
+          usageOutputTokens: readSafeClairicUsageCount(usage, "output_tokens"),
+          primaryFieldDiagnostics,
           truncated: result["truncated"] === true,
           nullFieldCount: Object.values(finalExtracted).filter((field) => field === null).length,
           missingCriticalFinancialFields: missingCriticalFinancialFields(finalExtracted),

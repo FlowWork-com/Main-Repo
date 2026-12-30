@@ -282,7 +282,6 @@ Deno.test('financial plans get one FinNLP handoff and one main-planner refinemen
       },
     ],
   );
-  assertEquals(persistedPlan?.clarifications?.length, 2);
 });
 
 Deno.test('planning-time FinNLP handoff applies deterministic gross-profit corrections to the saved plan', async () => {

@@ -125,6 +125,59 @@ Deno.test("uses Clairic typed extraction and returns only normalized invoice fie
   assertEquals(logs.length, 0);
 });
 
+Deno.test("records value-free Clairic usage and per-field completion diagnostics", async () => {
+  const telemetry: Record<string, unknown>[] = [];
+  const fetcher: typeof fetch = async (_inputValue, init) => {
+    const body = JSON.parse(String(init?.body));
+    const envelope = clairicEnvelope(String(body.state));
+    envelope.result.truncated = true;
+    const billedTo = envelope.result.answers.billedTo as Record<string, unknown>;
+    billedTo["complete"] = false;
+    billedTo["decoder"] = { type: "span", code: "incomplete_answer" };
+    const usage = envelope.result.usage as Record<string, unknown>;
+    usage["output_tokens"] = -1;
+    return Response.json(envelope);
+  };
+  const handler = createInvoiceExtractionProxyHandler(
+    environment,
+    fetcher,
+    undefined,
+    (event) => telemetry.push({ ...event }),
+  );
+  const response = await handler(new Request("https://proxy.test/", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-flowwork-invoice-proxy-token": token,
+    },
+    body: JSON.stringify(input),
+  }));
+
+  assertEquals(response.status, 200);
+  const event = telemetry.find((entry) => entry.event === "invoice_extraction_completed");
+  assertEquals(event?.truncated, true);
+  assertEquals(event?.passes, 6);
+  assertEquals(event?.usageStateTokens, 900);
+  assertEquals(event?.usageImageTokens, 640);
+  assertEquals(event?.usageSchemaTokens, 180);
+  assertEquals(event?.usageInputTokens, 1_720);
+  assertEquals(event?.usageOutputTokens, null);
+  const fields = event?.primaryFieldDiagnostics as Record<
+    string,
+    Record<string, unknown>
+  >;
+  assertEquals(fields["billedTo"]?.["answerPresent"], true);
+  assertEquals(fields["billedTo"]?.["complete"], false);
+  assertEquals(fields["billedTo"]?.["decoderCode"], "incomplete_answer");
+  assertEquals(fields["amount"]?.["pNull"], 0.001);
+  assertEquals(fields["visualAmount"]?.["answerPresent"], true);
+
+  const serialized = JSON.stringify(event);
+  assertEquals(serialized.includes(input.text), false);
+  assertEquals(serialized.includes(input.images[0]), false);
+  assertEquals(serialized.includes("Synthetic Supply"), false);
+});
+
 Deno.test("prefers a high-confidence rendered-page total while preserving the visual observation", async () => {
   const visualInput = {
     ...input,

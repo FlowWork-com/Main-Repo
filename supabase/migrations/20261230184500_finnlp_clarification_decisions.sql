@@ -23,6 +23,7 @@ begin
   if p_plan_id is null
     or p_clarification_id is null
     or char_length(trim(p_clarification_id)) not between 1 and 80
+    or p_decision is null
     or p_decision not in ('answered', 'ignored')
     or (p_decision = 'answered' and (v_answer is null or char_length(v_answer) > 2000))
     or (p_decision = 'ignored' and v_answer is not null) then
@@ -138,14 +139,16 @@ begin
   if v_plan.decision <> 'proposed' or v_task_status <> 'Planning' then
     raise exception 'Clarifications can only be applied before plan acceptance.' using errcode = '22023';
   end if;
-  if jsonb_typeof(v_plan.plan->'clarifications') is distinct from 'array'
-    or jsonb_array_length(v_plan.plan->'clarifications') = 0 then
+  if jsonb_typeof(v_plan.plan->'clarifications') is distinct from 'array' then
+    raise exception 'This plan has no structured clarifications.' using errcode = '22023';
+  end if;
+  if jsonb_array_length(v_plan.plan->'clarifications') = 0 then
     raise exception 'This plan has no structured clarifications.' using errcode = '22023';
   end if;
   if exists (
     select 1
     from jsonb_array_elements(v_plan.plan->'clarifications') as item(value)
-    where item.value->>'decision' not in ('answered', 'ignored')
+    where coalesce(item.value->>'decision', 'pending') not in ('answered', 'ignored')
   ) then
     raise exception 'Every clarification must be answered or ignored before applying decisions.' using errcode = '22023';
   end if;

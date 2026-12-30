@@ -259,6 +259,30 @@ Deno.test('financial plans get one FinNLP handoff and one main-planner refinemen
     plan.limitations.some((item) => item.startsWith('FinNLP next step: Do not state that the 8% figure is verified')),
     true,
   );
+  assertEquals(
+    plan.clarifications,
+    [
+      {
+        id: 'finnlp-1',
+        term: 'revenue grew',
+        question: 'Which reporting basis and comparable periods apply?',
+        decision: 'pending',
+        answer: null,
+        applied: false,
+        appliedAt: null,
+      },
+      {
+        id: 'finnlp-2',
+        term: 'Additional financial review',
+        question: 'Request the filing or source that supports the 8% figure.',
+        decision: 'pending',
+        answer: null,
+        applied: false,
+        appliedAt: null,
+      },
+    ],
+  );
+  assertEquals(persistedPlan?.clarifications?.length, 2);
 });
 
 Deno.test('planning-time FinNLP handoff applies deterministic gross-profit corrections to the saved plan', async () => {

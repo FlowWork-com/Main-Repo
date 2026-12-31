@@ -48,9 +48,33 @@ export interface DeterministicTaxTreatment {
   readonly questions: readonly string[];
 }
 
+export type PaymentStatusClaim = 'paid' | 'partially_paid' | 'pending' | 'unpaid' | 'approved';
+
+export type PaymentStatusIndicator =
+  | 'payment_status_paid_claimed'
+  | 'payment_status_partially_paid_claimed'
+  | 'payment_status_pending_claimed'
+  | 'payment_status_unpaid_claimed'
+  | 'payment_approval_only'
+  | 'generic_pending_status_ambiguous'
+  | 'amount_paid_reported'
+  | 'balance_due_reported'
+  | 'payment_amounts_reconciled'
+  | 'potential_overpayment'
+  | 'payment_status_amount_conflict';
+
+export interface DeterministicPaymentAssessment {
+  readonly status: 'not_indicated' | 'reported_unverified' | 'amounts_reconciled' | 'mismatch_detected' | 'ambiguous' | 'conflicting_claims';
+  readonly reportedStatus: PaymentStatusClaim | null;
+  readonly indicators: readonly PaymentStatusIndicator[];
+  readonly warnings: readonly string[];
+  readonly questions: readonly string[];
+}
+
 export interface DeterministicFinancialChecks {
   readonly status: 'mismatch_detected' | 'no_mismatch_detected' | 'not_assessed';
   readonly taxTreatment: DeterministicTaxTreatment;
+  readonly paymentAssessment: DeterministicPaymentAssessment;
   readonly calculations: readonly FinancialArithmeticCheck[];
   readonly reportingPeriodProvided: boolean;
   readonly reportingPeriods: readonly string[];
@@ -61,7 +85,8 @@ export interface DeterministicFinancialChecks {
 type AmountKey =
   | 'netSales' | 'grossSales' | 'returns' | 'costOfGoodsSold'
   | 'grossProfit' | 'operatingExpenses' | 'operatingProfit'
-  | 'subtotal' | 'taxableAmount' | 'tax' | 'discount' | 'shipping' | 'invoiceTotal';
+  | 'subtotal' | 'taxableAmount' | 'tax' | 'discount' | 'shipping' | 'invoiceTotal'
+  | 'amountPaid' | 'balanceDue';
 
 interface ParsedAmount {
   readonly key: AmountKey;
@@ -102,13 +127,19 @@ const amountPatterns: readonly {
   { key: 'tax', label: 'tax amount', pattern: /\b(?:(?:GST|VAT)(?:\s+(?:amount|value|total))?|tax(?:\s+amount)?)(?!\s+rate)\b/gi },
   { key: 'discount', label: 'discount', pattern: /\bdiscount\b/gi },
   { key: 'shipping', label: 'shipping or delivery', pattern: /\b(?:shipping|delivery\s+charge)\b/gi },
+  { key: 'amountPaid', label: 'amount paid', pattern: /\b(?:amount\s+paid|paid\s+amount|total\s+paid|amount\s+received|payments?\s+received|advance\s+paid)\b/gi },
+  { key: 'balanceDue', label: 'balance due', pattern: /\b(?:balance\s+due|outstanding\s+balance|amount\s+outstanding|remaining\s+balance|unpaid\s+balance)\b/gi },
   { key: 'invoiceTotal', label: 'invoice total', pattern: /\b(?:invoice\s+total|grand\s+total|total\s+amount|amount\s+due|total\s+due)\b/gi },
 ];
 
 const amountAfterLabel =
   /^\s*(?:(?:is|are|was|were|of|at|as|equals?|reported\s+as)\s+|[:=]\s*)?(INR|Rs\.?|rupees|₹|USD|US\$|EUR|€|GBP|£|JPY|¥|\$)?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)/i;
 
-export function analyzeFinancialArithmetic(text: string, lineItemSourceText = text): DeterministicFinancialChecks {
+export function analyzeFinancialArithmetic(
+  text: string,
+  lineItemSourceText = text,
+  paymentSourceText = text,
+): DeterministicFinancialChecks {
   const amounts = extractAmounts(text);
   const calculations: FinancialArithmeticCheck[] = [];
   const get = (key: AmountKey) => amounts.get(key);
@@ -128,6 +159,32 @@ export function analyzeFinancialArithmetic(text: string, lineItemSourceText = te
   const shipping = get('shipping');
   const invoiceTotal = get('invoiceTotal');
   const taxTreatment = analyzeTaxTreatment(text, { subtotal, tax, taxableAmount, invoiceTotal }, taxRate);
+  const paymentAmounts = extractAmounts(paymentSourceText);
+  const amountPaid = paymentAmounts.get('amountPaid');
+  const balanceDue = paymentAmounts.get('balanceDue');
+  const paymentInvoiceTotal = paymentAmounts.get('invoiceTotal');
+  const paymentCurrenciesAreComparable = hasExplicitMatchingCurrency(
+    [amountPaid, balanceDue, paymentInvoiceTotal].filter(
+      (amount): amount is ParsedAmount => amount !== undefined,
+    ),
+  );
+  if (amountPaid && balanceDue && paymentInvoiceTotal && paymentCurrenciesAreComparable) {
+    calculations.push(compareAmounts({
+      id: 'payment-reconciliation',
+      label: 'Payment reconciliation',
+      formula: 'amount paid + balance due',
+      operands: [amountPaid, balanceDue],
+      expectedAmount: amountPaid.amount + balanceDue.amount,
+      reported: paymentInvoiceTotal,
+    }));
+  }
+  const paymentReconciliation = calculations.find((item) => item.id === 'payment-reconciliation');
+  const paymentAssessment = analyzePaymentAssessment(
+    paymentSourceText,
+    { amountPaid, balanceDue, invoiceTotal: paymentInvoiceTotal },
+    paymentReconciliation,
+    paymentCurrenciesAreComparable,
+  );
 
   if (grossSales && returns && netSales) {
     calculations.push(compareAmounts({
@@ -283,8 +340,11 @@ export function analyzeFinancialArithmetic(text: string, lineItemSourceText = te
   }
   contextWarnings.push(...lineItemAnalysis.contextWarnings);
   contextWarnings.push(...taxTreatment.warnings);
+  contextWarnings.push(...paymentAssessment.warnings);
   const hasMismatch = calculations.some((calculation) =>
-    calculation.status === 'mismatch' || calculation.status === 'currency_mismatch');
+    calculation.status === 'mismatch' || calculation.status === 'currency_mismatch') ||
+    paymentAssessment.status === 'mismatch_detected' ||
+    paymentAssessment.status === 'conflicting_claims';
   return {
     status: calculations.length === 0
       ? 'not_assessed'
@@ -293,6 +353,7 @@ export function analyzeFinancialArithmetic(text: string, lineItemSourceText = te
         : 'no_mismatch_detected',
     calculations,
     taxTreatment,
+    paymentAssessment,
     reportingPeriodProvided,
     reportingPeriods,
     periodCoverage,
@@ -490,6 +551,187 @@ function extractTaxRate(text: string): number | null {
   if (!match) return null;
   const rate = Number(match[1]);
   return Number.isFinite(rate) && rate >= 0 && rate <= 100 ? rate : null;
+}
+
+
+function hasExplicitMatchingCurrency(amounts: readonly ParsedAmount[]): boolean {
+  if (amounts.length < 2 || amounts.some((amount) => amount.currency === null)) return false;
+  const currencies = new Set(amounts.map((amount) => amount.currency));
+  return currencies.size === 1 &&
+    !currencies.has('USD_OR_OTHER') &&
+    !currencies.has('JPY_OR_CNY');
+}
+
+function normalizePaymentStatus(value: string): PaymentStatusClaim | null {
+  const normalized = value.toLowerCase().replace(/[-_]+/g, ' ').trim();
+  if (/\b(?:partially paid|part paid|partial|part-payment)\b/.test(normalized)) return 'partially_paid';
+  if (/\b(?:pending|awaiting payment)\b/.test(normalized)) return 'pending';
+  if (/\b(?:unpaid|open|outstanding|not paid)\b/.test(normalized)) return 'unpaid';
+  if (/\bapproved\b/.test(normalized)) return 'approved';
+  if (/\b(?:paid|settled|payment received)\b/.test(normalized)) return 'paid';
+  return null;
+}
+
+function analyzePaymentAssessment(
+  text: string,
+  amounts: {
+    readonly amountPaid: ParsedAmount | undefined;
+    readonly balanceDue: ParsedAmount | undefined;
+    readonly invoiceTotal: ParsedAmount | undefined;
+  },
+  reconciliation: FinancialArithmeticCheck | undefined,
+  currenciesAreComparable: boolean,
+): DeterministicPaymentAssessment {
+  const indicators: PaymentStatusIndicator[] = [];
+  const warnings: string[] = [];
+  const questions: string[] = [];
+  const claims = new Set<PaymentStatusClaim>();
+  const explicitStatusMatch =
+    /\bpayment\s+status\b\s*[:=]?\s*(partially\s+paid|part[- ]paid|paid\s+in\s+full|fully\s+paid|settled|paid|pending|unpaid|open|outstanding|approved)\b/i.exec(text);
+  if (explicitStatusMatch) {
+    const status = normalizePaymentStatus(explicitStatusMatch[1]);
+    if (status) claims.add(status);
+  }
+
+  const phraseRules: readonly { status: PaymentStatusClaim; pattern: RegExp }[] = [
+    { status: 'partially_paid', pattern: /\b(?:partially paid|part[- ]paid|partial payment received)\b/i },
+    { status: 'paid', pattern: /\b(?:paid in full|fully paid|settled in full|payment received)\b/i },
+    { status: 'unpaid', pattern: /\b(?:unpaid|not yet paid|payment not received|no payment received)\b/i },
+    { status: 'pending', pattern: /\b(?:payment pending|pending payment|awaiting payment)\b/i },
+  ];
+  for (const rule of phraseRules) {
+    if (rule.pattern.test(text)) claims.add(rule.status);
+  }
+
+  const genericStatusMatch =
+    /\b(?:invoice\s+)?status\s*[:=]\s*(pending|approved|paid|settled|partially\s+paid|part[- ]paid|unpaid|open|outstanding)\b/i.exec(text);
+  let genericPendingIsAmbiguous = false;
+  if (genericStatusMatch && !explicitStatusMatch) {
+    const genericStatus = normalizePaymentStatus(genericStatusMatch[1]);
+    if (genericStatus === 'pending') {
+      genericPendingIsAmbiguous = true;
+      indicators.push('generic_pending_status_ambiguous');
+      warnings.push('The label "pending" is not enough to establish a payment state. It may refer to payment, approval, or invoice processing; do not treat it as proof of either paid or unpaid status.');
+      questions.push('Does "pending" refer to payment, approval, or invoice processing? Confirm the source field meaning and provide the payment record or current balance before classifying settlement.');
+    } else if (genericStatus) {
+      claims.add(genericStatus);
+    }
+  }
+
+  if (amounts.amountPaid) indicators.push('amount_paid_reported');
+  if (amounts.balanceDue) indicators.push('balance_due_reported');
+
+  const reportedStatus = claims.size === 1 ? [...claims][0] : null;
+  if (claims.has('paid')) indicators.push('payment_status_paid_claimed');
+  if (claims.has('partially_paid')) indicators.push('payment_status_partially_paid_claimed');
+  if (claims.has('pending')) indicators.push('payment_status_pending_claimed');
+  if (claims.has('unpaid')) indicators.push('payment_status_unpaid_claimed');
+  if (claims.has('approved')) indicators.push('payment_approval_only');
+
+  let conflictingClaims = claims.size > 1;
+  if (claims.has('approved') && claims.size === 1) {
+    warnings.push('Approval is not payment settlement. An approved invoice or payment request does not establish that funds were transferred or received.');
+    questions.push('Is there a separate payment status, and what remittance, receipt, or bank record confirms that funds were actually transferred or received?');
+  }
+  if (claims.has('pending') && !genericPendingIsAmbiguous) {
+    warnings.push('The source explicitly describes payment as pending. This indicates an unresolved payment state, not a completed settlement.');
+    questions.push('What is the source-stated outstanding amount and expected payment date, and is there a remittance or receipt record?');
+  }
+  if (claims.has('paid')) {
+    warnings.push('A "paid" label is a source claim, not independent proof that funds cleared. Verify the remittance advice, receipt, or bank record before treating the invoice as settled.');
+    questions.push('What remittance advice, receipt, or bank record confirms that the reported payment cleared and was allocated to this invoice?');
+  }
+  if (claims.has('partially_paid')) {
+    warnings.push('A partial-payment label does not establish the amount allocated to this invoice. Confirm both the amount received and the remaining balance against source payment records.');
+    questions.push('What source-stated amount has been received, and what balance remains due on this invoice?');
+  }
+  if (claims.has('unpaid')) {
+    warnings.push('An unpaid/open status is a source claim. Confirm that no payment, credit, advance, or offset has since been allocated to this invoice.');
+    questions.push('Has any payment, credit, advance, or offset been allocated since this unpaid status was recorded?');
+  }
+
+  if (amounts.amountPaid && amounts.invoiceTotal) {
+    if (!currenciesAreComparable) {
+      warnings.push('Amount paid was not compared with the invoice total because both values do not carry the same explicit, unambiguous currency. No payment balance was inferred.');
+      questions.push('Confirm the ISO currency for both the amount paid and invoice total before reconciling payment.');
+    } else {
+      const difference = roundMoney(amounts.invoiceTotal.amount - amounts.amountPaid.amount);
+      if (difference < -0.01) {
+        indicators.push('potential_overpayment');
+        warnings.push('The reported amount paid exceeds the invoice total by ' +
+          amounts.invoiceTotal.currency + ' ' + formatAmount(Math.abs(difference)) +
+          '. Treat this as a potential overpayment or allocation issue, not a confirmed overpayment; it may include an advance, credit, or payment for another invoice.');
+        questions.push('Does the excess payment belong to this invoice, another invoice, an advance, or a credit balance? Obtain the remittance allocation before recording an overpayment.');
+      } else if (difference > 0.01 && !amounts.balanceDue) {
+        warnings.push('The derived unpaid remainder is ' + amounts.invoiceTotal.currency + ' ' +
+          formatAmount(difference) + ' (invoice total minus reported amount paid). This is a calculated value, not a source-stated balance due; confirm credits, adjustments, and payment allocation.');
+        questions.push('Does the source independently state the remaining balance, and have all credits, adjustments, and payments been allocated to this invoice?');
+      } else if (Math.abs(difference) <= 0.01) {
+        warnings.push('The reported amount paid matches the invoice total arithmetically, but this does not independently prove that funds cleared or were allocated to this invoice.');
+      }
+
+      if (reportedStatus === 'paid' && difference > 0.01) conflictingClaims = true;
+      if ((reportedStatus === 'unpaid' || reportedStatus === 'pending') && difference < -0.01) conflictingClaims = true;
+      if (reportedStatus === 'partially_paid' &&
+        (amounts.amountPaid.amount <= 0 || difference <= 0.01)) conflictingClaims = true;
+    }
+  }
+
+  if (amounts.balanceDue && amounts.invoiceTotal && !currenciesAreComparable) {
+    warnings.push('Balance due was not compared with the invoice total because the values do not carry the same explicit, unambiguous currency.');
+    questions.push('Confirm the ISO currency for the balance due and invoice total before reconciling payment.');
+  }
+  if (amounts.amountPaid && amounts.balanceDue && amounts.invoiceTotal && currenciesAreComparable) {
+    if (reconciliation?.status === 'consistent') {
+      indicators.push('payment_amounts_reconciled');
+      warnings.push('Amount paid plus balance due matches the invoice total. This verifies arithmetic consistency only; it does not prove payment receipt, clearance, or correct allocation.');
+    } else if (reconciliation && reconciliation.status !== 'consistent') {
+      conflictingClaims = true;
+      warnings.push(reconciliation.message);
+      questions.push('Which source-stated amount is incorrect: amount paid, balance due, or invoice total? Reconcile these values against the invoice and payment records.');
+    }
+  } else if ((amounts.amountPaid || amounts.balanceDue) && !amounts.invoiceTotal) {
+    warnings.push('Payment amounts were reported without a source-stated invoice total. A complete payment reconciliation was not possible.');
+    questions.push('Provide the source-stated invoice total and confirm which payments or credits have been allocated to this invoice.');
+  }
+
+  if (reportedStatus === 'paid' && amounts.balanceDue && amounts.balanceDue.amount > 0) {
+    conflictingClaims = true;
+  }
+  if ((reportedStatus === 'unpaid' || reportedStatus === 'pending') &&
+    amounts.balanceDue && amounts.balanceDue.amount === 0) {
+    conflictingClaims = true;
+  }
+  if (reportedStatus === 'partially_paid' &&
+    amounts.balanceDue && amounts.balanceDue.amount === 0) {
+    conflictingClaims = true;
+  }
+  if (conflictingClaims) {
+    indicators.push('payment_status_amount_conflict');
+    warnings.push('The stated payment status conflicts with another status label or the reported payment amounts. Do not resolve the contradiction by guessing.');
+    questions.push('Which payment status and amounts are authoritative for this invoice? Confirm them against the source invoice and payment records.');
+  }
+
+  const hasPaymentInformation = claims.size > 0 || Boolean(amounts.amountPaid || amounts.balanceDue);
+  const status: DeterministicPaymentAssessment['status'] = genericPendingIsAmbiguous
+    ? 'ambiguous'
+    : conflictingClaims
+      ? 'conflicting_claims'
+      : reconciliation && reconciliation.status === 'mismatch'
+        ? 'mismatch_detected'
+        : amounts.amountPaid && amounts.balanceDue && amounts.invoiceTotal && reconciliation?.status === 'consistent'
+          ? 'amounts_reconciled'
+          : hasPaymentInformation
+            ? 'reported_unverified'
+            : 'not_indicated';
+
+  return {
+    status,
+    reportedStatus,
+    indicators: [...new Set(indicators)],
+    warnings: [...new Set(warnings)],
+    questions: [...new Set(questions)],
+  };
 }
 
 function analyzeTaxTreatment(

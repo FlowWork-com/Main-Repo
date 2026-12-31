@@ -17,6 +17,11 @@ function clarificationAnswerConfirmsAmount(
   condition: PlanClarification['dependsOnAmount'],
 ): boolean {
   if (!answer || !condition) return false;
+  const mentionsTextRepresentation =
+    /\b(?:selectable(?:[- ]+(?:pdf[- ]+)?text|[- ]+text layer)|pdf[- ]+text(?:[- ]+layer)?|text[- ]+(?:verified|verification|extraction|extracted|layer))\b/i.test(answer);
+  const mentionsRenderedRepresentation =
+    /\b(?:rendered[- ]+(?:page|invoice)(?:[- ]+image)?|visual(?:[- ]+(?:model|observation))?|page image|image[- ]+model|vision[- ]+model)\b/i.test(answer);
+  if (mentionsTextRepresentation && mentionsRenderedRepresentation) return false;
   const currency = condition.currency === 'INR' ? '(?:INR|₹)' : condition.currency;
   const amountBeforeCurrency = new RegExp(
     '(?:^|[^A-Za-z])' + currency + '\\s*:?[ ]*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)',
@@ -60,7 +65,7 @@ function clarificationDependencyMessage(
     const expected = `${item.dependsOnAmount.currency} ${new Intl.NumberFormat('en-IN', {
       maximumFractionDigits: 2,
     }).format(item.dependsOnAmount.amount)}`;
-    return `Follow-up not activated because the answer did not confirm ${expected}. The source conflict remains unresolved.`;
+    return `Follow-up not activated because the answer did not unambiguously confirm ${expected}. The source conflict remains unresolved.`;
   }
   return 'Follow-up available after its prerequisite is answered.';
 }

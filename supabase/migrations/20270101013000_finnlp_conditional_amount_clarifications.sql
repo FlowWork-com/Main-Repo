@@ -30,6 +30,11 @@ begin
   v_expected_amount := (p_condition->>'amount')::numeric;
   v_normalized_answer := regexp_replace(coalesce(p_answer, ''), ',', '', 'g');
 
+  if v_normalized_answer ~* '(selectable([ -]+(pdf[ -]+)?text|[ -]+text layer)|pdf[ -]+text([ -]+layer)?|text[ -]+(verified|verification|extraction|extracted|layer))'
+    and v_normalized_answer ~* '(rendered[ -]+(page|invoice)([ -]+image)?|visual([ -]+(model|observation))?|page image|image[ -]+model|vision[ -]+model)' then
+    return false;
+  end if;
+
   return exists (
     select 1
     from regexp_matches(

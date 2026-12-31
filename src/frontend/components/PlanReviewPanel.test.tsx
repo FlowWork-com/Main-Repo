@@ -108,9 +108,13 @@ function createClient(
             const prerequisite = item.dependsOn
               ? currentClarifications.find((candidate) => candidate.id === item.dependsOn)
               : undefined;
+            const answerMentionsBothSourceTypes = Boolean(prerequisite?.answer &&
+              /\b(?:selectable(?:[- ]+(?:pdf[- ]+)?text|[- ]+text layer)|pdf[- ]+text(?:[- ]+layer)?|text[- ]+(?:verified|verification|extraction|extracted|layer))\b/i.test(prerequisite.answer) &&
+              /\b(?:rendered[- ]+(?:page|invoice)(?:[- ]+image)?|visual(?:[- ]+(?:model|observation))?|page image|image[- ]+model|vision[- ]+model)\b/i.test(prerequisite.answer));
             const conditionMatches = !item.dependsOnAmount ||
               Boolean(
                 prerequisite?.answer &&
+                !answerMentionsBothSourceTypes &&
                 (item.dependsOnAmount.currency !== 'INR' ||
                   prerequisite.answer.includes('INR') || prerequisite.answer.includes('₹')) &&
                 prerequisite.answer.replace(/,/g, '').includes(String(item.dependsOnAmount.amount)),
@@ -252,7 +256,7 @@ describe('PlanReviewPanel', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Save answer' })[0]);
 
     expect(await screen.findByText(
-      'Follow-up not activated because the answer did not confirm INR 42,700. The source conflict remains unresolved.',
+      'Follow-up not activated because the answer did not unambiguously confirm INR 42,700. The source conflict remains unresolved.',
     )).toBeInTheDocument();
     expect(screen.queryByText(
       'After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.',
@@ -260,6 +264,27 @@ describe('PlanReviewPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Apply decisions' }));
     expect(await screen.findByText('Clarification decisions have been saved to this plan. Ignored items remain unresolved.')).toBeInTheDocument();
+  });
+
+  it('does not activate the adjustment follow-up when the answer repeats both competing source readings', async () => {
+    const { client } = createClient('proposed', true, true, true);
+    render(
+      <PlanReviewPanel client={client} canAccessWorkspace taskId={taskId} taskStatus="Planning" taskTitle="Task" />,
+    );
+
+    fireEvent.change(await screen.findByLabelText('Answer for GST rate'), {
+      target: {
+        value: 'Selectable PDF text reports Grand Total INR 42,700, while the rendered page shows INR 47,200.',
+      },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save answer' })[0]);
+
+    expect(await screen.findByText(
+      'Follow-up not activated because the answer did not unambiguously confirm INR 42,700. The source conflict remains unresolved.',
+    )).toBeInTheDocument();
+    expect(screen.queryByText(
+      'After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.',
+    )).not.toBeInTheDocument();
   });
 
   it('skips a dependent FinNLP follow-up when its prerequisite is ignored', async () => {

@@ -434,9 +434,9 @@ select lives_ok(
         order by version desc limit 1),
        'finnlp-1',
        'answered',
-       'The original invoice confirms Grand Total INR 47,200.'
+       'Selectable PDF text reports Grand Total INR 42,700, while the rendered page shows INR 47,200.'
      ) $$,
-  'the primary Grand Total clarification accepts the human-confirmed amount'
+  'the primary clarification records the reviewer response without treating competing source readings as resolved'
 );
 
 select throws_ok(
@@ -450,7 +450,7 @@ select throws_ok(
      ) $$,
   '22023',
   'A conditional clarification is available only when its prerequisite confirms the required amount.',
-  'the database rejects an adjustment answer when the prerequisite confirms INR 47,200'
+  'the database rejects an adjustment answer while the reviewer still cites both competing source readings'
 );
 
 select lives_ok(

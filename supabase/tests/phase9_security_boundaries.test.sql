@@ -128,12 +128,14 @@ select ok(
       and p.prosecdef
       and has_function_privilege('authenticated', p.oid, 'execute')
   ) = array[
+    'apply_workflow_plan_clarifications(p_plan_id uuid)',
     'archive_workspace_prompt_template(p_workspace_id uuid, p_template_id uuid, p_expected_version integer)',
     'cancel_workflow_plan_run(p_run_id uuid)',
     'create_workflow_plan(p_task_id uuid, p_plan_json text, p_signature text)',
     'create_workflow_task(p_task_id uuid, p_workspace_id uuid, p_title text, p_details text, p_initial_event jsonb)',
     'create_workspace(p_name text)',
     'decide_workflow_plan(p_plan_id uuid, p_decision text)',
+    'decide_workflow_plan_clarification(p_plan_id uuid, p_clarification_id text, p_decision text, p_answer text)',
     'is_workspace_member(p_workspace_id uuid)',
     'pause_workflow_plan_run(p_run_id uuid)',
     'persist_workflow_events(p_task_id uuid, p_expected_sequence integer, p_status text, p_attempt integer, p_events jsonb)',

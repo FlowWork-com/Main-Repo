@@ -476,7 +476,7 @@ function analyzeInvoiceLineItems(
       ),
       reported: reportedSubtotal,
     }));
-  } else if (items.length > 0 && incompleteItem && reportedSubtotal) {
+  } else if (incompleteItem && reportedSubtotal) {
     contextWarnings.push(
       'The line-item subtotal was not reconciled because one or more detected line-item blocks were incomplete. Obtain each source-stated quantity and unit price before comparing the subtotal.',
     );

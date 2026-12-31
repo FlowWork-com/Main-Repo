@@ -668,7 +668,14 @@ export function applyDeterministicFinancialChecks(
     deterministicChecks.paymentAssessment,
   );
   if (deterministicChecks.calculations.length === 0 && deterministicChecks.contextWarnings.length === 0) {
-    return { ...output, findings: deduplicateFinancialFindings(output.findings), deterministicChecks };
+    return {
+      ...output,
+      findings: qualifyGrandTotalArithmeticFindings(
+        deduplicateFinancialFindings(output.findings),
+        hasGrandTotalSourceConflict(output),
+      ),
+      deterministicChecks,
+    };
   }
 
   const calculationFindings: FinnlpFinancialReviewFinding[] =
@@ -813,7 +820,10 @@ export function applyDeterministicFinancialChecks(
     ...output,
     deterministicChecks,
     assessmentSummary,
-    findings: deduplicateFinancialFindings(findings),
+    findings: qualifyGrandTotalArithmeticFindings(
+      deduplicateFinancialFindings(findings),
+      hasGrandTotalSourceConflict(output),
+    ),
     ambiguities,
     questionsForMainAgent,
     nextStepForMainAgent,
@@ -848,11 +858,16 @@ function deduplicateFinancialFindings(
 }
 
 function sourceRepresentationConflictKey(finding: FinnlpFinancialReviewFinding): string | null {
-  const text = finding.statement + ' ' + finding.explanation;
+  return sourceRepresentationConflictKeyFromText(finding.statement + ' ' + finding.explanation);
+}
+
+function sourceRepresentationConflictKeyFromText(text: string): string | null {
   const describesGrandTotal = /\b(?:grand total|invoice total|final total|total amount)\b/i.test(text);
-  const describesSelectableText = /\bselectable(?:[- ]+(?:pdf[- ]+)?text|[- ]+text layer)\b/i.test(text);
-  const describesRenderedPage = /\b(?:visual|rendered[- ]+page|rendered page image)\b/i.test(text);
-  if (!describesGrandTotal || !describesSelectableText || !describesRenderedPage) return null;
+  const describesTextRepresentation =
+    /\b(?:selectable(?:[- ]+(?:pdf[- ]+)?text|[- ]+text layer)|pdf[- ]+text(?:[- ]+layer)?|text[- ]+(?:verified|verification|extraction|extracted|layer))\b/i.test(text);
+  const describesVisualRepresentation =
+    /\b(?:visual(?:[- ]+model|[- ]+observation)?|rendered[- ]+(?:page|invoice)(?:[- ]+image)?|page image|image[- ]+model|vision[- ]+model)\b/i.test(text);
+  if (!describesGrandTotal || !describesTextRepresentation || !describesVisualRepresentation) return null;
 
   const amounts = [...text.matchAll(/\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b|\b\d{4,}(?:\.\d{1,2})?\b/g)]
     .map((match) => Number(match[0].replace(/,/g, '')))
@@ -863,6 +878,95 @@ function sourceRepresentationConflictKey(finding: FinnlpFinancialReviewFinding):
   if (amounts.length < 2) return null;
 
   return `grand-total-source-conflict:${amounts.join(':')}`;
+}
+
+function isGrandTotalAmbiguity(text: string): boolean {
+  return /\b(?:grand total|invoice total|final total|total payable|amount payable|total amount)\b/i.test(text);
+}
+
+function isGrandTotalAdjustmentFollowUp(text: string): boolean {
+  return /\b(?:discount|fee|adjustment|rounding|rebate|credit note|deduction|surcharge|write[- ]?off)\b/i.test(text);
+}
+
+function deduplicateGrandTotalAmbiguities(
+  ambiguities: readonly FinnlpFinancialAmbiguity[],
+): FinnlpFinancialAmbiguity[] {
+  const result: FinnlpFinancialAmbiguity[] = [];
+  const seenExact = new Set<string>();
+  let primarySeen = false;
+  let adjustmentSeen = false;
+
+  for (const ambiguity of ambiguities) {
+    const text = [ambiguity.term, ...ambiguity.interpretations, ambiguity.clarificationQuestion].join(' ');
+    const exactKey = normalizeFindingText(text);
+    if (!exactKey || seenExact.has(exactKey)) continue;
+    seenExact.add(exactKey);
+
+    if (!isGrandTotalAmbiguity(text)) {
+      result.push(ambiguity);
+      continue;
+    }
+    if (isGrandTotalAdjustmentFollowUp(ambiguity.term + ' ' + ambiguity.clarificationQuestion)) {
+      if (adjustmentSeen) continue;
+      adjustmentSeen = true;
+      result.push(ambiguity);
+      continue;
+    }
+    if (primarySeen) continue;
+    primarySeen = true;
+    result.push(ambiguity);
+  }
+
+  return result;
+}
+
+function deduplicateGrandTotalQuestions(questions: readonly string[]): string[] {
+  const result: string[] = [];
+  const seenExact = new Set<string>();
+  let primarySeen = false;
+  let adjustmentSeen = false;
+
+  for (const question of questions) {
+    const exactKey = normalizeFindingText(question);
+    if (!exactKey || seenExact.has(exactKey)) continue;
+    seenExact.add(exactKey);
+    if (!isGrandTotalAmbiguity(question)) {
+      result.push(question);
+      continue;
+    }
+    if (isGrandTotalAdjustmentFollowUp(question)) {
+      if (adjustmentSeen) continue;
+      adjustmentSeen = true;
+      result.push(question);
+      continue;
+    }
+    if (primarySeen) continue;
+    primarySeen = true;
+    result.push(question);
+  }
+  return result;
+}
+
+function hasGrandTotalSourceConflict(output: FinnlpFinancialReviewOutput): boolean {
+  return output.findings.some((finding) => sourceRepresentationConflictKey(finding) !== null) ||
+    output.ambiguities.some((ambiguity) => sourceRepresentationConflictKeyFromText(
+      [ambiguity.term, ...ambiguity.interpretations, ambiguity.clarificationQuestion].join(' '),
+    ) !== null);
+}
+
+function qualifyGrandTotalArithmeticFindings(
+  findings: readonly FinnlpFinancialReviewFinding[],
+  sourceConflictOpen: boolean,
+): FinnlpFinancialReviewFinding[] {
+  if (!sourceConflictOpen) return [...findings];
+  const note = 'Provisional pending human source review: the Grand Total has conflicting selectable-text and rendered-page readings. Reassess this arithmetic mismatch after the printed amount is confirmed.';
+  return findings.map((finding) => {
+    const text = finding.statement + ' ' + finding.explanation;
+    const isGrandTotalArithmetic = /\b(?:grand total|invoice total|final total)\b/i.test(text) &&
+      /\b(?:subtotal|gst|vat|tax|arithmetic)\b/i.test(text);
+    if (!isGrandTotalArithmetic || finding.explanation.includes(note)) return finding;
+    return { ...finding, explanation: `${note} ${finding.explanation}`.slice(0, 700) };
+  });
 }
 
 function normalizeFindingText(value: string): string {
@@ -940,7 +1044,11 @@ export function normalizeFinnlpFinancialReview(
     });
   }
 
-  const questionsForMainAgent = readTextList(value.questionsForMainAgent, 4, 320);
+  const deduplicatedAmbiguities = deduplicateGrandTotalAmbiguities(ambiguities);
+  const rawQuestionsForMainAgent = readTextList(value.questionsForMainAgent, 4, 320);
+  const questionsForMainAgent = rawQuestionsForMainAgent
+    ? deduplicateGrandTotalQuestions(rawQuestionsForMainAgent)
+    : null;
   const decodedMeaning = safeOutputText(value.decodedMeaning, 1_000);
   const assessmentSummaryCandidate = safeOutputText(value.assessmentSummary, 1_000);
   const nextStepForMainAgent = safeOutputText(value.nextStepForMainAgent, 500);
@@ -973,7 +1081,7 @@ export function normalizeFinnlpFinancialReview(
   const handoffMessage = [
     `FinNLP review status: ${reviewStatus}.`,
     assessmentSummary,
-    ambiguities.length ? `Ambiguities to resolve: ${ambiguities.map((item) => item.term).join(', ')}.` : '',
+    deduplicatedAmbiguities.length ? `Ambiguities to resolve: ${deduplicatedAmbiguities.map((item) => item.term).join(', ')}.` : '',
     questionsForMainAgent.length ? `Questions: ${questionsForMainAgent.join(' ')}` : '',
     `Next step: ${nextStepForMainAgent}`,
     'Advisory evidence triage only; not financial advice, execution approval, or proof of factual correctness.',
@@ -986,7 +1094,7 @@ export function normalizeFinnlpFinancialReview(
     decodedMeaning,
     assessmentSummary,
     findings: deduplicateFinancialFindings(findings),
-    ambiguities,
+    ambiguities: deduplicatedAmbiguities,
     questionsForMainAgent,
     nextStepForMainAgent,
     handoffMessage: safeOutputText(handoffMessage, 2_800) ?? 'FinNLP provided a structured review. Human review remains required; do not treat it as financial advice or execution approval.',

@@ -849,12 +849,12 @@ function deduplicateFinancialFindings(
 
 function sourceRepresentationConflictKey(finding: FinnlpFinancialReviewFinding): string | null {
   const text = finding.statement + ' ' + finding.explanation;
-  const describesGrandTotal = /\\b(?:grand total|invoice total|final total|total amount)\\b/i.test(text);
-  const describesSelectableText = /\\bselectable(?:[- ]+(?:pdf[- ]+)?text|[- ]+text layer)\\b/i.test(text);
-  const describesRenderedPage = /\\b(?:visual|rendered[- ]+page|rendered page image)\\b/i.test(text);
+  const describesGrandTotal = /\b(?:grand total|invoice total|final total|total amount)\b/i.test(text);
+  const describesSelectableText = /\bselectable(?:[- ]+(?:pdf[- ]+)?text|[- ]+text layer)\b/i.test(text);
+  const describesRenderedPage = /\b(?:visual|rendered[- ]+page|rendered page image)\b/i.test(text);
   if (!describesGrandTotal || !describesSelectableText || !describesRenderedPage) return null;
 
-  const amounts = [...text.matchAll(/\\b\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?\\b|\\b\\d{4,}(?:\\.\\d{1,2})?\\b/g)]
+  const amounts = [...text.matchAll(/\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b|\b\d{4,}(?:\.\d{1,2})?\b/g)]
     .map((match) => Number(match[0].replace(/,/g, '')))
     .filter((amount) => Number.isFinite(amount) && amount > 0)
     .map((amount) => String(amount))
@@ -866,7 +866,7 @@ function sourceRepresentationConflictKey(finding: FinnlpFinancialReviewFinding):
 }
 
 function normalizeFindingText(value: string): string {
-  return value.toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim();
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 export function normalizeFinnlpFinancialReview(

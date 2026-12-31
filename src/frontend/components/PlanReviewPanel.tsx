@@ -18,12 +18,12 @@ function clarificationAnswerConfirmsAmount(
 ): boolean {
   if (!answer || !condition) return false;
   const hasCurrency = condition.currency === 'INR'
-    ? /\\bINR\\b|₹/i.test(answer)
-    : new RegExp('\\\\b' + condition.currency + '\\\\b', 'i').test(answer);
+    ? /\bINR\b|₹/i.test(answer)
+    : new RegExp('\\b' + condition.currency + '\\b', 'i').test(answer);
   if (!hasCurrency) return false;
-  const amount = String(condition.amount).replace('.', '\\\\.');
+  const amount = String(condition.amount).replace('.', '\\.');
   const normalizedAnswer = answer.replace(/,/g, '');
-  return new RegExp('(?:^|[^0-9.])' + amount + '(?:\\\\.0{1,2})?(?:$|[^0-9.])').test(normalizedAnswer);
+  return new RegExp('(?:^|[^0-9.])' + amount + '(?:\\.0{1,2})?(?:$|[^0-9.])').test(normalizedAnswer);
 }
 
 function isClarificationActive(

@@ -459,4 +459,98 @@ describe('deterministic FinNLP financial arithmetic', () => {
     expect(result.status).toBe('not_assessed');
     expect(result.calculations).toEqual([]);
   });
+
+  it('reconciles explicitly reported amount paid and balance due without treating arithmetic as proof of settlement', () => {
+    const result = analyzeFinancialArithmetic([
+      'Payment status: Partially paid',
+      'Amount paid: INR 500.00',
+      'Balance due: INR 680.00',
+      'Invoice total: INR 1,180.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.calculations).toMatchObject([{
+      id: 'payment-reconciliation',
+      status: 'consistent',
+      expectedAmount: 1_180,
+      reportedAmount: 1_180,
+    }]);
+    expect(result.paymentAssessment).toMatchObject({
+      status: 'amounts_reconciled',
+      reportedStatus: 'partially_paid',
+    });
+    expect(result.paymentAssessment.indicators).toContain('payment_amounts_reconciled');
+    expect(result.paymentAssessment.warnings.join(' ')).toContain(
+      'does not prove payment receipt, clearance, or correct allocation',
+    );
+  });
+
+  it('flags a paid status that conflicts with a positive balance due', () => {
+    const result = analyzeFinancialArithmetic([
+      'Payment status: Paid',
+      'Amount paid: INR 500.00',
+      'Balance due: INR 680.00',
+      'Invoice total: INR 1,180.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.paymentAssessment.status).toBe('conflicting_claims');
+    expect(result.paymentAssessment.indicators).toContain('payment_status_amount_conflict');
+    expect(result.paymentAssessment.questions.join(' ')).toContain(
+      'Which payment status and amounts are authoritative',
+    );
+  });
+
+  it('surfaces a potential overpayment without assuming the excess belongs to this invoice', () => {
+    const result = analyzeFinancialArithmetic([
+      'Amount paid: INR 1,500.00',
+      'Invoice total: INR 1,180.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.paymentAssessment.status).toBe('potential_overpayment');
+    expect(result.paymentAssessment.indicators).toContain('potential_overpayment');
+    expect(result.paymentAssessment.warnings.join(' ')).toContain(
+      'not a confirmed overpayment',
+    );
+    expect(result.paymentAssessment.questions.join(' ')).toContain(
+      'another invoice, an advance, or a credit balance',
+    );
+  });
+
+  it('does not treat a generic pending status as a payment conclusion', () => {
+    const result = analyzeFinancialArithmetic([
+      'Invoice number: INV-204',
+      'Status: pending',
+      'Invoice total: INR 1,180.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.paymentAssessment).toMatchObject({
+      status: 'ambiguous',
+      reportedStatus: null,
+    });
+    expect(result.paymentAssessment.indicators).toContain('generic_pending_status_ambiguous');
+    expect(result.paymentAssessment.questions.join(' ')).toContain(
+      'payment, approval, or invoice processing',
+    );
+  });
+
+  it('distinguishes approval from payment and refuses payment arithmetic without matching explicit currencies', () => {
+    const approved = analyzeFinancialArithmetic('Approval status: approved. Invoice total: INR 1,180.00.');
+    expect(approved.paymentAssessment).toMatchObject({
+      status: 'reported_unverified',
+      reportedStatus: 'approved',
+    });
+    expect(approved.paymentAssessment.indicators).toContain('payment_approval_only');
+    expect(approved.paymentAssessment.warnings.join(' ')).toContain(
+      'Approval is not payment settlement',
+    );
+
+    const missingCurrency = analyzeFinancialArithmetic([
+      'Amount paid: 500.00',
+      'Invoice total: INR 1,180.00',
+    ].join(String.fromCharCode(10)));
+    expect(missingCurrency.calculations.some((item) => item.id === 'payment-reconciliation')).toBe(false);
+    expect(missingCurrency.paymentAssessment.warnings.join(' ')).toContain(
+      'same explicit, unambiguous currency',
+    );
+  });
+
 });

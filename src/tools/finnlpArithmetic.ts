@@ -61,7 +61,8 @@ export type PaymentStatusIndicator =
   | 'balance_due_reported'
   | 'payment_amounts_reconciled'
   | 'potential_overpayment'
-  | 'payment_status_amount_conflict';
+  | 'payment_status_amount_conflict'
+  | 'draft_payment_assertion_unsupported';
 
 export interface DeterministicPaymentAssessment {
   readonly status: 'not_indicated' | 'reported_unverified' | 'amounts_reconciled' | 'mismatch_detected' | 'potential_overpayment' | 'ambiguous' | 'conflicting_claims';

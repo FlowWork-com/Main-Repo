@@ -373,6 +373,7 @@ Deno.test('FinNLP deduplicates same-field questions and makes adjustment clarifi
     term: 'Grand Total adjustment',
     question: 'After confirming the printed Grand Total, confirm whether a discount, fee, or adjustment explains INR 42,700.',
     dependsOn: 'finnlp-1',
+    dependsOnAmount: { currency: 'INR', amount: 42700 },
     decision: 'pending',
     answer: null,
     applied: false,

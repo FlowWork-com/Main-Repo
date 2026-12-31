@@ -343,7 +343,7 @@ function createFinNlpClarifications(
     const questionKey = normalizeClarificationQuestion(question);
     if (!question || seenQuestions.has(questionKey)) continue;
 
-    const topic = clarificationTopic(question);
+    const topic = clarificationTopic(`${item.term} ${question}`);
     const prerequisiteId = topic ? primaryByTopic.get(topic) : undefined;
     if (topic && prerequisiteId) {
       // A second question about the same financial field should not be presented

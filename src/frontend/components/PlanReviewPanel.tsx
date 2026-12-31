@@ -18,7 +18,7 @@ function clarificationAnswerConfirmsAmount(
 ): boolean {
   if (!answer || !condition) return false;
   const currency = condition.currency === 'INR' ? '(?:INR|₹)' : condition.currency;
-  const amount = String(condition.amount).replace(/[.]/g, '\\ .'.replace(' ', ''));
+  const amount = String(condition.amount).replace(/[.]/g, '\\.');
   const normalizedAnswer = answer.replace(/,/g, '').replace(/([0-9])\.(?= |$)/g, (_match, digit: string) => digit);
   const amountBeforeCurrency = new RegExp(
     '(?:^|[^A-Za-z])' + currency + ' *:? *' + amount + '(?:\\.0{1,2})?(?:$|[^0-9.])',

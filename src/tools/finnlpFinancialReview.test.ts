@@ -374,4 +374,39 @@ describe('FinNLP core financial agent', () => {
     }
   });
 
+
+  it('rejects a payment conclusion introduced only by the planner draft', async () => {
+    const reviewer = {
+      reviewFinancialClaim: vi.fn(async () => ({
+        ...reviewResult([]),
+        decodedMeaning: 'The invoice has been fully paid.',
+        assessmentSummary: 'The invoice is paid and settled.',
+        handoffMessage: 'The payment has cleared. Mark the invoice paid.',
+      })),
+    };
+    const tool = createFinnlpFinancialReviewTool(undefined, reviewer);
+    const result = await tool.execute(context, {
+      claim: 'Invoice total: INR 1,180.00.',
+      draftAnswer: 'The invoice is fully paid and settled.',
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      const output = result.output as FinnlpFinancialReviewOutput;
+      expect(output.reviewStatus).toBe('insufficient_evidence');
+      expect(output.deterministicChecks?.paymentAssessment.indicators).toContain(
+        'draft_payment_assertion_unsupported',
+      );
+      expect(output.findings.some((item) =>
+        item.basis === 'payment_status_context' &&
+        item.statement.includes('source claim contains no payment status'))).toBe(true);
+      expect(output.decodedMeaning).not.toContain('fully paid');
+      expect(output.assessmentSummary).not.toContain('invoice is paid and settled');
+      expect(output.handoffMessage).not.toContain('Mark the invoice paid');
+      expect(output.handoffMessage).toContain(
+        'planner-draft assertion is not independent proof of cleared funds',
+      );
+    }
+  });
+
 });

@@ -284,6 +284,102 @@ Deno.test('financial plans get one FinNLP handoff and one main-planner refinemen
   );
 });
 
+Deno.test('FinNLP deduplicates same-field questions and makes adjustment clarification conditional', async () => {
+  const taskId = '43000000-0000-4000-8000-000000000001';
+  const makePlan = (request: PlannerRequest): WorkflowPlan => ({
+    id: '66000000-0000-4000-8000-000000000003',
+    taskId: request.taskId,
+    goal: request.goal,
+    summary: 'Review the invoice total and supporting source evidence.',
+    steps: [{
+      id: 'step-one',
+      title: 'Review the invoice',
+      description: 'Inspect the invoice source and preserve unresolved discrepancies.',
+      toolId: 'echo',
+      toolVersion: '1.0.0',
+      input: { label: request.goal },
+      dependencies: [],
+      expectedOutcome: 'The source discrepancy remains visible for human review.',
+      verificationCriteria: 'No ambiguous invoice total is silently selected.',
+      validation: { valid: true, blockingReasons: [] },
+    }],
+    dependencies: [],
+    createdAt: '2026-12-31T00:00:00.000Z',
+    version: 1,
+    validationStatus: 'valid',
+    limitations: [],
+  });
+  const adapter = {
+    providerName: 'test-main-planner',
+    async generatePlan(request: PlannerRequest): Promise<PlannerResponse> {
+      return { success: true, plan: makePlan(request) };
+    },
+  };
+  const handler = createHandler({
+    plannerEnvironment: {
+      FLOWWORK_PLANNER_PROVIDER: 'mock',
+      FLOWWORK_PLANNER_ALLOW_MOCK: 'true',
+    },
+    createPlannerAdapter: () => adapter,
+    financialReviewer: {
+      async reviewFinancialClaim() {
+        return {
+          reviewStatus: 'clarification_needed',
+          decodedMeaning: 'Two source representations report different invoice totals.',
+          assessmentSummary: 'The correct printed total requires human source inspection.',
+          findings: [],
+          ambiguities: [
+            {
+              term: 'Grand Total',
+              interpretations: ['Rendered-page observation INR 47,200', 'Selectable-text reading INR 42,700'],
+              clarificationQuestion: 'Inspect the original invoice page and confirm Grand Total: rendered-page observation INR 47,200 versus selectable-text value INR 42,700.',
+            },
+            {
+              term: 'Grand Total adjustment',
+              interpretations: ['A discount, fee, or adjustment may explain the lower amount.'],
+              clarificationQuestion: 'After confirming the printed Grand Total, confirm whether a discount, fee, or adjustment explains INR 42,700.',
+            },
+          ],
+          questionsForMainAgent: [
+            'Please inspect the original invoice and confirm the Grand Total: rendered-page observation INR 47,200 versus selectable-text value INR 42,700.',
+            'Please confirm the correct Grand Total and any discount or adjustment applied to arrive at INR 42,700.',
+          ],
+          nextStepForMainAgent: 'Preserve both readings until the original printed amount is confirmed.',
+          confidence: 'moderate',
+        };
+      },
+    },
+  });
+
+  const response = await handler(post(JSON.stringify({
+    taskId,
+    goal: 'Review the invoice Grand Total and verify the amount payable.',
+  })));
+  assertEquals(response.status, 200);
+  const body = await response.json();
+  const plan = body.plan as WorkflowPlan;
+  assertEquals(plan.clarifications?.length, 2);
+  assertEquals(plan.clarifications?.[0], {
+    id: 'finnlp-1',
+    term: 'Grand Total',
+    question: 'Inspect the original invoice page and confirm Grand Total: rendered-page observation INR 47,200 versus selectable-text value INR 42,700.',
+    decision: 'pending',
+    answer: null,
+    applied: false,
+    appliedAt: null,
+  });
+  assertEquals(plan.clarifications?.[1], {
+    id: 'finnlp-2',
+    term: 'Grand Total adjustment',
+    question: 'After confirming the printed Grand Total, confirm whether a discount, fee, or adjustment explains INR 42,700.',
+    dependsOn: 'finnlp-1',
+    decision: 'pending',
+    answer: null,
+    applied: false,
+    appliedAt: null,
+  });
+});
+
 Deno.test('planning-time FinNLP handoff applies deterministic gross-profit corrections to the saved plan', async () => {
   const requests: PlannerRequest[] = [];
   const goal = [

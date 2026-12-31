@@ -333,23 +333,79 @@ function createFinNlpClarifications(
     ...review.ambiguities.map((item) => ({ term: item.term, question: item.clarificationQuestion })),
     ...review.questionsForMainAgent.map((question) => ({ term: 'Additional financial review', question })),
   ];
-  const seen = new Set<string>();
-  const unique = candidates.filter((item) => {
+  const clarifications: PlanClarification[] = [];
+  const seenQuestions = new Set<string>();
+  const primaryByTopic = new Map<string, string>();
+  const followUpTopics = new Set<string>();
+
+  for (const item of candidates) {
     const question = item.question.trim();
-    const key = question.toLowerCase().replace(/\\s+/g, ' ');
-    if (!question || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).slice(0, 8);
-  return unique.map((item, index) => ({
-    id: `finnlp-${index + 1}`,
-    term: item.term.trim().slice(0, 120) || 'Financial review',
-    question: item.question.trim().slice(0, 600),
-    decision: 'pending',
-    answer: null,
-    applied: false,
-    appliedAt: null,
-  }));
+    const questionKey = normalizeClarificationQuestion(question);
+    if (!question || seenQuestions.has(questionKey)) continue;
+
+    const topic = clarificationTopic(question);
+    const prerequisiteId = topic ? primaryByTopic.get(topic) : undefined;
+    if (topic && prerequisiteId) {
+      // A second question about the same financial field should not be presented
+      // alongside the first. Keep it only when it is a genuine conditional
+      // follow-up (for example, asking about an adjustment after the printed
+      // grand total has been confirmed).
+      if (!isConditionalFinancialFollowUp(question) || followUpTopics.has(topic)) continue;
+
+      const id = `finnlp-${clarifications.length + 1}`;
+      clarifications.push({
+        id,
+        term: item.term.trim().slice(0, 120) || 'Financial review follow-up',
+        question: question.slice(0, 600),
+        dependsOn: prerequisiteId,
+        decision: 'pending',
+        answer: null,
+        applied: false,
+        appliedAt: null,
+      });
+      seenQuestions.add(questionKey);
+      followUpTopics.add(topic);
+    } else {
+      const id = `finnlp-${clarifications.length + 1}`;
+      clarifications.push({
+        id,
+        term: item.term.trim().slice(0, 120) || 'Financial review',
+        question: question.slice(0, 600),
+        decision: 'pending',
+        answer: null,
+        applied: false,
+        appliedAt: null,
+      });
+      seenQuestions.add(questionKey);
+      if (topic) primaryByTopic.set(topic, id);
+    }
+
+    if (clarifications.length >= 8) break;
+  }
+
+  return clarifications;
+}
+
+function normalizeClarificationQuestion(question: string): string {
+  return question.toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim();
+}
+
+function clarificationTopic(question: string): string | null {
+  if (/\\b(?:grand total|invoice total|final total|total payable|amount payable|total amount)\\b/i.test(question)) {
+    return 'invoice-total';
+  }
+  if (/\\b(?:subtotal|sub-total|taxable base)\\b/i.test(question)) return 'subtotal';
+  if (/\\b(?:gst|vat|tax rate|tax amount|tax treatment|reverse charge)\\b/i.test(question)) return 'tax';
+  if (/\\b(?:payment status|amount paid|balance due|outstanding balance|settlement|payment received)\\b/i.test(question)) {
+    return 'payment';
+  }
+  if (/\\b(?:unit rate|unit price|quantity|line item)\\b/i.test(question)) return 'line-item';
+  if (/\\b(?:invoice date|due date|payment terms)\\b/i.test(question)) return 'invoice-dates-terms';
+  return null;
+}
+
+function isConditionalFinancialFollowUp(question: string): boolean {
+  return /\\b(?:discount|fee|adjustment|rounding|rebate|credit note|deduction|surcharge|write[- ]?off)\\b/i.test(question);
 }
 
 function withFinNlpClarifications(

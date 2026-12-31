@@ -37,6 +37,14 @@ Tax arithmetic is only checked when the source explicitly provides a taxable bas
 
 When treatment remains unresolved, FinNLP returns \`insufficient_evidence\`, records a GST/tax-treatment ambiguity, asks targeted clarification questions, preserves source amounts, and retains mandatory human review with no execution approval.
 
+## Payment-state and balance review
+
+The deterministic review layer treats payment state as separate from invoice approval and invoice processing status. It distinguishes explicit payment-status claims (paid, partially paid, pending, unpaid) from approval-only status. A generic `Status: pending` remains ambiguous until the source field meaning is confirmed; it is not silently interpreted as a payment event.
+
+Where the source explicitly reports amount paid, balance due, and invoice total in the same unambiguous currency, FinNLP checks whether amount paid + balance due equals the invoice total. A mismatch or a contradiction between status and amounts is surfaced for clarification. Where the source supplies only amount paid and invoice total, any remaining amount is described as derived rather than source-stated. An amount paid exceeding the invoice total is flagged as a potential overpayment or allocation issue, not as a confirmed overpayment.
+
+These checks are limited to the supplied source claim. Planner-draft wording is not treated as payment evidence. Even a source-stated `paid` label or an arithmetic match does not prove that funds cleared or were correctly allocated; remittance advice, receipt, bank records, and allocation must be reviewed by a human. This layer does not update payment status or approve invoice execution.
+
 ## Offline GST / tax-treatment evaluation
 
 Run \`npm run evaluate:finnlp\` to execute both the FIELD-02 missing-unit-rate benchmark and the FIELD-03 tax-treatment golden cases. FIELD-03 covers missing GST with matching subtotal/total, tax-inclusive invoices, exemption claims, zero-rated claims including explicit 0% arithmetic, reverse-charge claims, missing taxable bases, and conflicting exemption/tax-amount statements. These are synthetic deterministic regression cases; they do not validate a supplier's legal tax treatment or replace jurisdiction-specific professional review.

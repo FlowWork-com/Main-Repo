@@ -18,17 +18,19 @@ function clarificationAnswerConfirmsAmount(
 ): boolean {
   if (!answer || !condition) return false;
   const currency = condition.currency === 'INR' ? '(?:INR|₹)' : condition.currency;
-  const amount = String(condition.amount).replace(/[.]/g, '\\.');
-  const normalizedAnswer = answer.replace(/,/g, '').replace(/([0-9])\.(?= |$)/g, (_match, digit: string) => digit);
   const amountBeforeCurrency = new RegExp(
-    '(?:^|[^A-Za-z])' + currency + ' *:? *' + amount + '(?:\\.0{1,2})?(?:$|[^0-9.])',
-    'i',
+    '(?:^|[^A-Za-z])' + currency + '\\s*:?[ ]*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)',
+    'gi',
   );
   const currencyBeforeAmount = new RegExp(
-    '(?:^|[^0-9.])' + amount + '(?:\\.0{1,2})? *' + currency + '(?:$|[^A-Za-z])',
-    'i',
+    '(?:^|[^0-9.])([0-9][0-9,]*(?:\\.[0-9]{1,2})?)[ ]*' + currency + '(?:$|[^A-Za-z])',
+    'gi',
   );
-  return amountBeforeCurrency.test(normalizedAnswer) || currencyBeforeAmount.test(normalizedAnswer);
+  const matches = [
+    ...answer.matchAll(amountBeforeCurrency),
+    ...answer.matchAll(currencyBeforeAmount),
+  ];
+  return matches.some((match) => Number(match[1].replace(/,/g, '')) === condition.amount);
 }
 function isClarificationActive(
   item: PlanClarification,

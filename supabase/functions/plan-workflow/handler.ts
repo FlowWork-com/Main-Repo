@@ -387,25 +387,25 @@ function createFinNlpClarifications(
 }
 
 function normalizeClarificationQuestion(question: string): string {
-  return question.toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim();
+  return question.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 function clarificationTopic(question: string): string | null {
-  if (/\\b(?:grand total|invoice total|final total|total payable|amount payable|total amount)\\b/i.test(question)) {
+  if (/\b(?:grand total|invoice total|final total|total payable|amount payable|total amount)\b/i.test(question)) {
     return 'invoice-total';
   }
-  if (/\\b(?:subtotal|sub-total|taxable base)\\b/i.test(question)) return 'subtotal';
-  if (/\\b(?:gst|vat|tax rate|tax amount|tax treatment|reverse charge)\\b/i.test(question)) return 'tax';
-  if (/\\b(?:payment status|amount paid|balance due|outstanding balance|settlement|payment received)\\b/i.test(question)) {
+  if (/\b(?:subtotal|sub-total|taxable base)\b/i.test(question)) return 'subtotal';
+  if (/\b(?:gst|vat|tax rate|tax amount|tax treatment|reverse charge)\b/i.test(question)) return 'tax';
+  if (/\b(?:payment status|amount paid|balance due|outstanding balance|settlement|payment received)\b/i.test(question)) {
     return 'payment';
   }
-  if (/\\b(?:unit rate|unit price|quantity|line item)\\b/i.test(question)) return 'line-item';
-  if (/\\b(?:invoice date|due date|payment terms)\\b/i.test(question)) return 'invoice-dates-terms';
+  if (/\b(?:unit rate|unit price|quantity|line item)\b/i.test(question)) return 'line-item';
+  if (/\b(?:invoice date|due date|payment terms)\b/i.test(question)) return 'invoice-dates-terms';
   return null;
 }
 
 function isConditionalFinancialFollowUp(question: string): boolean {
-  return /\\b(?:discount|fee|adjustment|rounding|rebate|credit note|deduction|surcharge|write[- ]?off)\\b/i.test(question);
+  return /\b(?:discount|fee|adjustment|rounding|rebate|credit note|deduction|surcharge|write[- ]?off)\b/i.test(question);
 }
 
 function withFinNlpClarifications(

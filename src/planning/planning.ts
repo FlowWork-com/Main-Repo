@@ -73,6 +73,8 @@ export interface PlanClarification {
   readonly id: string;
   readonly term: string;
   readonly question: string;
+  /** Earlier clarification that must be answered before this follow-up becomes active. */
+  readonly dependsOn?: string;
   readonly decision: PlanClarificationDecision;
   readonly answer: string | null;
   readonly applied: boolean;
@@ -286,6 +288,7 @@ function normalizePlanClarifications(value: unknown): readonly PlanClarification
   if (!Array.isArray(value) || value.length > 8) {
     throw createPlannerError('INVALID_RESPONSE', 'Plan clarifications must be a bounded array.');
   }
+  const seenIds = new Set<string>();
   return value.map((entry, index) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} is invalid.`);
@@ -294,6 +297,16 @@ function normalizePlanClarifications(value: unknown): readonly PlanClarification
     const id = sanitizeField(readRequiredString(record.id, `clarification ${index + 1} id`), 80);
     const term = sanitizeField(readRequiredString(record.term, `clarification ${index + 1} term`), 120);
     const question = sanitizeField(readRequiredString(record.question, `clarification ${index + 1} question`), 600);
+    if (seenIds.has(id)) {
+      throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} has a duplicate id.`);
+    }
+    const dependsOn = record.dependsOn === undefined || record.dependsOn === null
+      ? undefined
+      : typeof record.dependsOn === 'string' ? sanitizeField(record.dependsOn, 80) : null;
+    if (record.dependsOn !== undefined && record.dependsOn !== null &&
+      (!dependsOn || !seenIds.has(dependsOn))) {
+      throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} dependency is invalid.`);
+    }
     const decision = record.decision === undefined ? 'pending' : record.decision;
     if (decision !== 'pending' && decision !== 'answered' && decision !== 'ignored') {
       throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} decision is invalid.`);
@@ -317,7 +330,17 @@ function normalizePlanClarifications(value: unknown): readonly PlanClarification
     if (applied && (!appliedAt || decision === 'pending')) {
       throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} applied state is invalid.`);
     }
-    return Object.freeze({ id, term, question, decision, answer, applied, appliedAt });
+    seenIds.add(id);
+    return Object.freeze({
+      id,
+      term,
+      question,
+      ...(dependsOn ? { dependsOn } : {}),
+      decision,
+      answer,
+      applied,
+      appliedAt,
+    });
   });
 }
 

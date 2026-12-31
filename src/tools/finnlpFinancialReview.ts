@@ -668,7 +668,7 @@ export function applyDeterministicFinancialChecks(
     deterministicChecks.paymentAssessment,
   );
   if (deterministicChecks.calculations.length === 0 && deterministicChecks.contextWarnings.length === 0) {
-    return { ...output, deterministicChecks };
+    return { ...output, findings: deduplicateFinancialFindings(output.findings), deterministicChecks };
   }
 
   const calculationFindings: FinnlpFinancialReviewFinding[] =
@@ -813,7 +813,7 @@ export function applyDeterministicFinancialChecks(
     ...output,
     deterministicChecks,
     assessmentSummary,
-    findings,
+    findings: deduplicateFinancialFindings(findings),
     ambiguities,
     questionsForMainAgent,
     nextStepForMainAgent,
@@ -827,6 +827,46 @@ export class FinnlpFinancialReviewProviderError extends Error {
   ) {
     super(kind);
   }
+}
+
+function deduplicateFinancialFindings(
+  findings: readonly FinnlpFinancialReviewFinding[],
+): FinnlpFinancialReviewFinding[] {
+  const result: FinnlpFinancialReviewFinding[] = [];
+  const seen = new Set<string>();
+
+  for (const finding of findings) {
+    const conflictKey = sourceRepresentationConflictKey(finding);
+    const exactKey = normalizeFindingText(finding.statement + ' ' + finding.explanation);
+    const key = conflictKey ?? `finding:${exactKey}`;
+    if (!exactKey || seen.has(key)) continue;
+    seen.add(key);
+    result.push(finding);
+  }
+
+  return result;
+}
+
+function sourceRepresentationConflictKey(finding: FinnlpFinancialReviewFinding): string | null {
+  const text = finding.statement + ' ' + finding.explanation;
+  const describesGrandTotal = /\b(?:grand total|invoice total|final total|total amount)\b/i.test(text);
+  const describesSelectableText = /\bselectable(?:[- ]+(?:pdf[- ]+)?text|[- ]+text layer)\b/i.test(text);
+  const describesRenderedPage = /\b(?:visual|rendered[- ]+page|rendered page image)\b/i.test(text);
+  if (!describesGrandTotal || !describesSelectableText || !describesRenderedPage) return null;
+
+  const amounts = [...text.matchAll(/\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b|\b\d{4,}(?:\.\d{1,2})?\b/g)]
+    .map((match) => Number(match[0].replace(/,/g, '')))
+    .filter((amount) => Number.isFinite(amount) && amount > 0)
+    .map((amount) => String(amount))
+    .filter((amount, index, all) => all.indexOf(amount) === index)
+    .sort((left, right) => Number(left) - Number(right));
+  if (amounts.length < 2) return null;
+
+  return `grand-total-source-conflict:${amounts.join(':')}`;
+}
+
+function normalizeFindingText(value: string): string {
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 export function normalizeFinnlpFinancialReview(
@@ -945,7 +985,7 @@ export function normalizeFinnlpFinancialReview(
     reviewStatus,
     decodedMeaning,
     assessmentSummary,
-    findings,
+    findings: deduplicateFinancialFindings(findings),
     ambiguities,
     questionsForMainAgent,
     nextStepForMainAgent,

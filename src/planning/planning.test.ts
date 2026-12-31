@@ -47,6 +47,71 @@ describe('planning contracts', () => {
     expect(() => validatePlan(plan, registry)).not.toThrow();
   });
 
+  it('preserves ordered FinNLP clarification dependencies and rejects forward references', () => {
+    const base = {
+      id: 'plan_clarifications',
+      taskId: 'task_clarifications',
+      goal: 'Review an invoice total.',
+      summary: 'Resolve the invoice total source conflict.',
+      steps: [],
+      dependencies: [],
+      createdAt: new Date().toISOString(),
+      version: 1,
+      validationStatus: 'valid',
+      limitations: [],
+    };
+    const normalized = planFromModelResponse({
+      ...base,
+      clarifications: [
+        {
+          id: 'finnlp-1',
+          term: 'Grand Total',
+          question: 'Confirm the printed Grand Total.',
+          decision: 'pending',
+          answer: null,
+          applied: false,
+          appliedAt: null,
+        },
+        {
+          id: 'finnlp-2',
+          term: 'Grand Total adjustment',
+          question: 'Confirm any discount or adjustment.',
+          dependsOn: 'finnlp-1',
+          decision: 'pending',
+          answer: null,
+          applied: false,
+          appliedAt: null,
+        },
+      ],
+    });
+
+    expect(normalized.clarifications?.[1].dependsOn).toBe('finnlp-1');
+    expect(() => planFromModelResponse({
+      ...base,
+      clarifications: [
+        {
+          id: 'finnlp-2',
+          term: 'Grand Total adjustment',
+          question: 'Confirm any discount or adjustment.',
+          dependsOn: 'finnlp-1',
+          decision: 'pending',
+          answer: null,
+          applied: false,
+          appliedAt: null,
+        },
+        {
+          id: 'finnlp-1',
+          term: 'Grand Total',
+          question: 'Confirm the printed Grand Total.',
+          decision: 'pending',
+          answer: null,
+          applied: false,
+          appliedAt: null,
+        },
+      ],
+    })).toThrow(/dependency is invalid/i);
+  });
+
   it('rejects malformed provider payloads', () => {
     expect(() =>
       planFromModelResponse({

@@ -3,13 +3,37 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { TaskExecutionPerformancePanel } from './TaskExecutionPerformancePanel';
 import { createMvpTools } from '../../tools/mvpTools';
 import { ToolRegistry } from '../../tools/toolRegistry';
-import { PlannerError, validatePlan, type WorkflowPlan } from '../../planning/planning';
+import { PlannerError, validatePlan, type PlanClarification, type WorkflowPlan } from '../../planning/planning';
 
 interface PersistedPlan {
   readonly id: string;
   readonly version: number;
   readonly decision: 'proposed' | 'accepted' | 'rejected';
   readonly plan: WorkflowPlan;
+}
+
+function isClarificationActive(
+  item: PlanClarification,
+  clarifications: readonly PlanClarification[],
+  visited = new Set<string>(),
+): boolean {
+  if (!item.dependsOn) return true;
+  if (visited.has(item.id)) return false;
+  const parent = clarifications.find((candidate) => candidate.id === item.dependsOn);
+  if (!parent || parent.decision !== 'answered') return false;
+  const nextVisited = new Set(visited);
+  nextVisited.add(item.id);
+  return isClarificationActive(parent, clarifications, nextVisited);
+}
+
+function clarificationDependencyMessage(
+  item: PlanClarification,
+  clarifications: readonly PlanClarification[],
+): string {
+  const parent = clarifications.find((candidate) => candidate.id === item.dependsOn);
+  return parent?.decision === 'ignored'
+    ? 'Follow-up skipped because its prerequisite was ignored. The original issue remains unresolved.'
+    : 'Follow-up available after its prerequisite is answered.';
 }
 
 const registry = new ToolRegistry();
@@ -259,7 +283,8 @@ export function PlanReviewPanel({
   async function applyClarificationDecisions() {
     if (!proposal || !canAccessWorkspace || proposal.decision !== 'proposed' || busy) return;
     const clarifications = proposal.plan.clarifications ?? [];
-    if (!clarifications.length || clarifications.some((item) => item.decision === 'pending')) return;
+    if (!clarifications.length || clarifications.some((item) =>
+      isClarificationActive(item, clarifications) && item.decision === 'pending')) return;
     setBusy(true);
     setError('');
     try {
@@ -303,7 +328,8 @@ export function PlanReviewPanel({
 
   const clarifications = proposal?.plan.clarifications ?? [];
   const clarificationsApplied = clarifications.length === 0 || clarifications.every((item) => item.applied);
-  const clarificationsReady = clarifications.length > 0 && clarifications.every((item) => item.decision !== 'pending');
+  const clarificationsReady = clarifications.length > 0 && clarifications.every((item) =>
+    !isClarificationActive(item, clarifications) || item.decision !== 'pending');
 
   return (
     <section className="panel" aria-labelledby="plan-review-title">
@@ -363,61 +389,71 @@ export function PlanReviewPanel({
                 it does not verify source claims, approve the plan, or authorize execution.
               </p>
               {clarifications.map((item) => (
-                <article className="form-stack" key={item.id}>
-                  <h5>{item.term}</h5>
-                  <p>{item.question}</p>
-                  <p role="status">
-                    {item.decision === 'pending' ? 'Awaiting your decision'
-                      : item.decision === 'answered' ? 'Answer saved'
-                      : 'Ignored — remains unresolved'}
-                    {item.applied ? ' · Applied to this review' : ''}
-                  </p>
-                  {!item.applied && proposal.decision === 'proposed' && taskStatus === 'Planning' && (
-                    <>
-                      <label>
-                        Answer
-                        <textarea
-                          aria-label={`Answer for ${item.term}`}
-                          maxLength={2000}
-                          onChange={(event) => setClarificationDrafts((current) => ({
-                            ...current,
-                            [item.id]: event.target.value,
-                          }))}
-                          rows={2}
-                          value={clarificationDrafts[item.id] ?? item.answer ?? ''}
-                        />
-                      </label>
-                      <div className="task-actions">
-                        <button
-                          className="button"
-                          disabled={busy || !(clarificationDrafts[item.id] ?? item.answer ?? '').trim()}
-                          onClick={() => void saveClarificationDecision(
-                            item.id,
-                            'answered',
-                            (clarificationDrafts[item.id] ?? item.answer ?? '').trim(),
-                          )}
-                          type="button"
-                        >
-                          Save answer
-                        </button>
-                        <button
-                          className="button button--secondary"
-                          disabled={busy || item.decision === 'ignored'}
-                          onClick={() => void saveClarificationDecision(item.id, 'ignored', null)}
-                          type="button"
-                        >
-                          Ignore
-                        </button>
-                      </div>
-                    </>
-                  )}
-                  {item.applied && item.decision === 'answered' && item.answer && (
-                    <p><strong>Recorded answer:</strong> {item.answer}</p>
-                  )}
-                  {item.applied && item.decision === 'ignored' && (
-                    <p className="notice">This question remains unresolved and still requires source evidence or human review.</p>
-                  )}
-                </article>
+                !isClarificationActive(item, clarifications) ? (
+                  <article className="form-stack" key={item.id}>
+                    <h5>{item.term}</h5>
+                    <p className="notice" role="status">
+                      {clarificationDependencyMessage(item, clarifications)}
+                      {item.applied ? ' · Applied to this review' : ''}
+                    </p>
+                  </article>
+                ) : (
+                  <article className="form-stack" key={item.id}>
+                    <h5>{item.term}</h5>
+                    <p>{item.question}</p>
+                    <p role="status">
+                      {item.decision === 'pending' ? 'Awaiting your decision'
+                        : item.decision === 'answered' ? 'Answer saved'
+                        : 'Ignored — remains unresolved'}
+                      {item.applied ? ' · Applied to this review' : ''}
+                    </p>
+                    {!item.applied && proposal.decision === 'proposed' && taskStatus === 'Planning' && (
+                      <>
+                        <label>
+                          Answer
+                          <textarea
+                            aria-label={`Answer for ${item.term}`}
+                            maxLength={2000}
+                            onChange={(event) => setClarificationDrafts((current) => ({
+                              ...current,
+                              [item.id]: event.target.value,
+                            }))}
+                            rows={2}
+                            value={clarificationDrafts[item.id] ?? item.answer ?? ''}
+                          />
+                        </label>
+                        <div className="task-actions">
+                          <button
+                            className="button"
+                            disabled={busy || !(clarificationDrafts[item.id] ?? item.answer ?? '').trim()}
+                            onClick={() => void saveClarificationDecision(
+                              item.id,
+                              'answered',
+                              (clarificationDrafts[item.id] ?? item.answer ?? '').trim(),
+                            )}
+                            type="button"
+                          >
+                            Save answer
+                          </button>
+                          <button
+                            className="button button--secondary"
+                            disabled={busy || item.decision === 'ignored'}
+                            onClick={() => void saveClarificationDecision(item.id, 'ignored', null)}
+                            type="button"
+                          >
+                            Ignore
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    {item.applied && item.decision === 'answered' && item.answer && (
+                      <p><strong>Recorded answer:</strong> {item.answer}</p>
+                    )}
+                    {item.applied && item.decision === 'ignored' && (
+                      <p className="notice">This question remains unresolved and still requires source evidence or human review.</p>
+                    )}
+                  </article>
+                )
               ))}
               {!clarificationsApplied && (
                 <button

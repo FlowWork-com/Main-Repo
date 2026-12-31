@@ -492,6 +492,7 @@ describe('deterministic FinNLP financial arithmetic', () => {
       'Invoice total: INR 1,180.00',
     ].join(String.fromCharCode(10)));
 
+    expect(result.status).toBe('mismatch_detected');
     expect(result.paymentAssessment.status).toBe('conflicting_claims');
     expect(result.paymentAssessment.indicators).toContain('payment_status_amount_conflict');
     expect(result.paymentAssessment.questions.join(' ')).toContain(
@@ -551,6 +552,26 @@ describe('deterministic FinNLP financial arithmetic', () => {
     expect(missingCurrency.paymentAssessment.warnings.join(' ')).toContain(
       'same explicit, unambiguous currency',
     );
+  });
+
+
+  it('does not treat an amount-due label as a complete invoice-total source for payment reconciliation', () => {
+    const result = analyzeFinancialArithmetic([
+      'Amount paid: INR 500.00',
+      'Amount due: INR 680.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.calculations.some((item) => item.id === 'payment-reconciliation')).toBe(false);
+    expect(result.paymentAssessment.status).toBe('reported_unverified');
+    expect(result.paymentAssessment.warnings.join(' ')).toContain(
+      'without a source-stated invoice total',
+    );
+  });
+
+  it('does not request a reporting period merely because payment amounts are present', () => {
+    const result = analyzeFinancialArithmetic('Amount paid: INR 500.00');
+
+    expect(result.contextWarnings.join(' ')).not.toContain('No reporting period');
   });
 
 });

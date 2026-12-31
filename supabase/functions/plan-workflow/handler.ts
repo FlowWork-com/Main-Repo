@@ -418,10 +418,9 @@ function withFinNlpClarifications(
 function createFinNlpPlanNotes(
   review: NonNullable<ReturnType<typeof normalizeFinnlpFinancialReview>>,
 ): string[] {
-  const ambiguitySummary = review.ambiguities.slice(0, 3)
-    .map((item) => `${item.term}: ${item.clarificationQuestion}`)
+  const clarificationSummary = createFinNlpClarifications(review)
+    .map((item) => `${item.term}: ${item.question}${item.dependsOn ? ' (ask only after the prerequisite is answered)' : ''}`)
     .join(' | ');
-  const questionSummary = review.questionsForMainAgent.slice(0, 3).join(' | ');
   const arithmeticNotes = (review.deterministicChecks?.calculations ?? [])
     .filter((check) => check.status !== 'consistent')
     .slice(0, 3)
@@ -431,8 +430,8 @@ function createFinNlpPlanNotes(
     `FinNLP decoded meaning: ${review.decodedMeaning}`,
     ...arithmeticNotes,
     `FinNLP evidence assessment: ${review.assessmentSummary}`,
-    ambiguitySummary || questionSummary
-      ? `FinNLP clarification: ${[ambiguitySummary, questionSummary].filter(Boolean).join(' | ')}`
+    clarificationSummary
+      ? `FinNLP clarification: ${clarificationSummary}`
       : 'FinNLP clarification: no specific ambiguity was returned; verify material financial claims against primary evidence.',
     `FinNLP next step: ${review.nextStepForMainAgent}.`,
     'No independent source snippets were supplied during planning review, so this is not factual verification.',

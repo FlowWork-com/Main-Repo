@@ -247,6 +247,8 @@ begin
 end;
 $$;
 
+drop trigger if exists workflow_plans_require_applied_clarifications on public.workflow_plans;
+
 create trigger workflow_plans_require_applied_clarifications
 before update of decision on public.workflow_plans
 for each row

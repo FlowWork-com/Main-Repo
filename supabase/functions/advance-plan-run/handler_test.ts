@@ -83,7 +83,7 @@ Deno.test('internal dispatch requires the server-only worker credential', async 
   assertEquals(scheduled.length, 0);
 
   const accepted = await handler(post({ planRunId: runId }, {
-    'x-flowwork-worker-key': 'internal-worker-secret',
+    'x-flowwork-worker-key': 'worker-only-secret-with-at-least-32-chars',
   }));
   assertEquals(accepted.status, 202);
   assertEquals(scheduled.length, 1);

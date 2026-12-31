@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ToolExecutionContext } from './contracts';
 import {
+  applyDeterministicFinancialChecks,
   createFinnlpFinancialReviewTool,
   isFinnlpFinancialReviewInput,
   normalizeFinnlpFinancialReview,
@@ -65,11 +66,38 @@ describe('FinNLP core financial agent', () => {
           sourceIds: [],
         },
         {
+          statement: 'Source conflict on Grand Total amount',
+          assessment: 'not_verifiable',
+          explanation: 'Text-verified extraction reports Grand Total 42,700 INR, while visual model observation reports 47,200 INR for the same field.',
+          sourceIds: [],
+        },
+        {
           statement: 'Subtotal INR 40,000 plus GST INR 7,200 equals INR 47,200, but the recorded Grand Total is INR 42,700.',
           assessment: 'not_verifiable',
           explanation: 'The arithmetic discrepancy is INR 4,500 and remains distinct from the source-representation conflict.',
           sourceIds: [],
         },
+      ],
+      ambiguities: [
+        {
+          term: 'Grand Total',
+          interpretations: ['Rendered-page model observation INR 47,200', 'Selectable-text reading INR 42,700'],
+          clarificationQuestion: 'Inspect the original invoice page and confirm the printed Grand Total: rendered-page observation INR 47,200 versus selectable-text value INR 42,700.',
+        },
+        {
+          term: 'Grand Total amount',
+          interpretations: ['INR 42,700 from selectable text', 'INR 47,200 from rendered image'],
+          clarificationQuestion: 'Which Grand Total figure—INR 42,700 from selectable text or INR 47,200 from the rendered image—is correct?',
+        },
+        {
+          term: 'Potential discounts or fees',
+          interpretations: ['A discount reducing the total', 'An additional fee increasing the total', 'No adjustment'],
+          clarificationQuestion: 'Does the invoice include any discount, surcharge, or rounding adjustment explaining why subtotal plus GST of INR 47,200 differs from Grand Total INR 42,700?',
+        },
+      ],
+      questionsForMainAgent: [
+        'Inspect the original invoice page and confirm the printed Grand Total.',
+        'Which Grand Total amount is correct: INR 42,700 or INR 47,200?',
       ],
     }, []);
 
@@ -77,6 +105,40 @@ describe('FinNLP core financial agent', () => {
     expect(normalized?.findings).toHaveLength(2);
     expect(normalized?.findings[0].statement).toContain('conflicting source readings');
     expect(normalized?.findings[1].statement).toContain('Subtotal INR 40,000');
+    expect(normalized?.ambiguities).toHaveLength(2);
+    expect(normalized?.ambiguities[0].term).toBe('Grand Total');
+    expect(normalized?.ambiguities[1].term).toBe('Potential discounts or fees');
+    expect(normalized?.questionsForMainAgent).toHaveLength(1);
+  });
+
+  it('marks the Grand Total arithmetic mismatch provisional while source readings conflict', () => {
+    const normalized = normalizeFinnlpFinancialReview({
+      ...reviewResult([]),
+      reviewStatus: 'clarification_needed',
+      findings: [
+        {
+          statement: 'Rendered-page and selectable-text Grand Total readings conflict.',
+          assessment: 'not_verifiable',
+          explanation: 'Selectable PDF text reports INR 42,700, while the visual model observation is INR 47,200.',
+          sourceIds: [],
+        },
+        {
+          statement: 'Subtotal plus GST does not match the Grand Total.',
+          assessment: 'not_verifiable',
+          explanation: 'INR 40,000 plus INR 7,200 equals INR 47,200, not the text-verified INR 42,700.',
+          sourceIds: [],
+        },
+      ],
+      ambiguities: [],
+      questionsForMainAgent: [],
+    }, []);
+    expect(normalized).not.toBeNull();
+    if (!normalized) return;
+    const checked = applyDeterministicFinancialChecks(normalized, {
+      claim: 'Subtotal INR 40,000; GST INR 7,200; Grand Total INR 42,700.',
+    });
+    expect(checked.findings.some((finding) =>
+      finding.explanation.includes('Provisional pending human source review'))).toBe(true);
   });
 
   it('validates the narrow input contract and rejects arbitrary URLs or keys', () => {

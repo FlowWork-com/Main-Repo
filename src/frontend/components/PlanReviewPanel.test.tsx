@@ -109,7 +109,12 @@ function createClient(
               ? currentClarifications.find((candidate) => candidate.id === item.dependsOn)
               : undefined;
             const conditionMatches = !item.dependsOnAmount ||
-              Boolean(prerequisite?.answer && prerequisite.answer.replace(/,/g, '').includes(String(item.dependsOnAmount.amount)));
+              Boolean(
+                prerequisite?.answer &&
+                (item.dependsOnAmount.currency !== 'INR' ||
+                  prerequisite.answer.includes('INR') || prerequisite.answer.includes('₹')) &&
+                prerequisite.answer.replace(/,/g, '').includes(String(item.dependsOnAmount.amount)),
+              );
             const skipped = prerequisite?.decision === 'ignored' ||
               (prerequisite?.decision === 'answered' && !conditionMatches);
             return {

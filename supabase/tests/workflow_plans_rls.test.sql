@@ -428,37 +428,37 @@ select lives_ok(
 );
 
 select lives_ok(
-  $ select public.decide_workflow_plan_clarification(
+  $$ select public.decide_workflow_plan_clarification(
        (select id from public.workflow_plans
         where task_id = '63000000-0000-4000-8000-000000000001'
         order by version desc limit 1),
        'finnlp-1',
        'answered',
        'The original invoice confirms Grand Total INR 47,200.'
-     ) $,
+     ) $$,
   'the primary Grand Total clarification accepts the human-confirmed amount'
 );
 
 select throws_ok(
-  $ select public.decide_workflow_plan_clarification(
+  $$ select public.decide_workflow_plan_clarification(
        (select id from public.workflow_plans
         where task_id = '63000000-0000-4000-8000-000000000001'
         order by version desc limit 1),
        'finnlp-2',
        'answered',
        'The invoice includes an INR 4,500 discount.'
-     ) $,
+     ) $$,
   '22023',
   'A conditional clarification is available only when its prerequisite confirms the required amount.',
   'the database rejects an adjustment answer when the prerequisite confirms INR 47,200'
 );
 
 select lives_ok(
-  $ select public.apply_workflow_plan_clarifications(
+  $$ select public.apply_workflow_plan_clarifications(
        (select id from public.workflow_plans
         where task_id = '63000000-0000-4000-8000-000000000001'
         order by version desc limit 1)
-     ) $,
+     ) $$,
   'the database applies the primary answer and skips the inactive amount-conditioned follow-up'
 );
 
@@ -505,26 +505,26 @@ select lives_ok(
 );
 
 select lives_ok(
-  $ select public.decide_workflow_plan_clarification(
+  $$ select public.decide_workflow_plan_clarification(
        (select id from public.workflow_plans
         where task_id = '63000000-0000-4000-8000-000000000001'
         order by version desc limit 1),
        'finnlp-1',
        'answered',
        'The original invoice confirms Grand Total INR 42,700.'
-     ) $,
+     ) $$,
   'the primary clarification stores INR 42,700 as the confirmed printed amount'
 );
 
 select lives_ok(
-  $ select public.decide_workflow_plan_clarification(
+  $$ select public.decide_workflow_plan_clarification(
        (select id from public.workflow_plans
         where task_id = '63000000-0000-4000-8000-000000000001'
         order by version desc limit 1),
        'finnlp-2',
        'answered',
        'The invoice includes an INR 4,500 discount.'
-     ) $,
+     ) $$,
   'the database allows an adjustment follow-up after the required INR 42,700 amount is confirmed'
 );
 

@@ -379,7 +379,7 @@ function parseInvoiceLineItem(block: string, index: number): ParsedInvoiceLineIt
   const descriptionMatch =
     /(?:^|\n)\s*(?:description|service|product)\s*[:=]\s*([^\n|;]+)/i.exec(block);
   const headerDescriptionMatch =
-    /^\s*(?:line\s*item|item)\s*(?:#|no\.?\s*)?\d+\s*[:.)-]?\s*([^\n]+)/i.exec(block);
+    /^[ \t]*(?:line\s*item|item)[ \t]*(?:#|no\.?[ \t]*)?\d+[ \t]*[:.)-]?[ \t]*([^\n]+)/i.exec(block);
   const description = (descriptionMatch?.[1] ?? headerDescriptionMatch?.[1] ?? '').trim() || null;
 
   return {

@@ -3,6 +3,7 @@ import type { ToolExecutionContext } from './contracts';
 import {
   createFinnlpFinancialReviewTool,
   isFinnlpFinancialReviewInput,
+  normalizeFinnlpFinancialReview,
   type FinnlpFinancialReviewInput,
   type FinnlpFinancialReviewOutput,
 } from './finnlpFinancialReview';
@@ -47,6 +48,37 @@ function reviewResult(sourceIds: string[] = ['provided-1']) {
 }
 
 describe('FinNLP core financial agent', () => {
+  it('deduplicates repeated visual-versus-selectable Grand Total findings but preserves distinct arithmetic mismatches', () => {
+    const normalized = normalizeFinnlpFinancialReview({
+      ...reviewResult([]),
+      findings: [
+        {
+          statement: 'Grand Total has conflicting source readings: rendered-page observation INR 47,200 versus selectable-text value INR 42,700.',
+          assessment: 'not_verifiable',
+          explanation: 'The visual reading is a rendered-page model observation, while the selectable PDF text layer reports INR 42,700.',
+          sourceIds: [],
+        },
+        {
+          statement: 'Source conflict between selectable-text and visual amount readings for the same Grand Total: INR 42,700 versus INR 47,200.',
+          assessment: 'not_verifiable',
+          explanation: 'The rendered-page visual amount conflicts with the selectable-text amount.',
+          sourceIds: [],
+        },
+        {
+          statement: 'Subtotal INR 40,000 plus GST INR 7,200 equals INR 47,200, but the recorded Grand Total is INR 42,700.',
+          assessment: 'not_verifiable',
+          explanation: 'The arithmetic discrepancy is INR 4,500 and remains distinct from the source-representation conflict.',
+          sourceIds: [],
+        },
+      ],
+    }, []);
+
+    expect(normalized).not.toBeNull();
+    expect(normalized?.findings).toHaveLength(2);
+    expect(normalized?.findings[0].statement).toContain('conflicting source readings');
+    expect(normalized?.findings[1].statement).toContain('Subtotal INR 40,000');
+  });
+
   it('validates the narrow input contract and rejects arbitrary URLs or keys', () => {
     expect(isFinnlpFinancialReviewInput(validInput)).toBe(true);
     expect(isFinnlpFinancialReviewInput({ ...validInput, endpoint: 'https://attacker.test' })).toBe(false);

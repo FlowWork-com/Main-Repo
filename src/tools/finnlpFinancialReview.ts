@@ -522,6 +522,20 @@ function applyDeterministicTaxTreatmentSafeguard(
 }
 
 
+
+const paymentAssertionPattern =
+  /\b(?:paid\s+in\s+full|fully\s+paid|partially\s+paid|part[- ]paid|unpaid|settled(?:\s+in\s+full)?|payment\s+(?:is\s+)?(?:pending|received|made|cleared)|pending\s+payment|amount\s+paid|balance\s+due)\b/i;
+const paymentClaimSentencePattern =
+  /\b(?:payment|paid|unpaid|settled|settlement|amount paid|balance due|overpayment|remittance)\b/i;
+
+function removePaymentClaimSentences(value: string): string {
+  return value
+    .split(/(?<=[.!?])\s+|\n+/u)
+    .filter((sentence) => !paymentClaimSentencePattern.test(sentence))
+    .join(' ')
+    .trim();
+}
+
 function applyDeterministicPaymentSafeguard(
   output: FinnlpFinancialReviewOutput,
   assessment: DeterministicPaymentAssessment,
@@ -535,15 +549,17 @@ function applyDeterministicPaymentSafeguard(
   const isPotentialOverpayment = assessment.status === 'potential_overpayment';
   const isConflict = assessment.status === 'conflicting_claims' ||
     assessment.status === 'mismatch_detected';
-  const statement = isAmbiguousPending
-    ? 'The supplied "pending" label does not establish whether payment, approval, or invoice processing is pending.'
-    : isPotentialOverpayment
-      ? 'The reported amount paid exceeds the invoice total and requires payment-allocation review.'
-      : isConflict
-        ? 'The supplied payment status conflicts with another status claim or the reported payment amounts.'
-        : assessment.reportedStatus === 'approved'
-          ? 'Approval status does not establish that payment has been made or received.'
-          : 'The supplied text does not independently establish payment settlement.';
+  const statement = assessment.indicators.includes('draft_payment_assertion_unsupported')
+    ? 'The planner draft asserts payment settlement, but the source claim contains no payment status or payment record.'
+    : isAmbiguousPending
+      ? 'The supplied "pending" label does not establish whether payment, approval, or invoice processing is pending.'
+      : isPotentialOverpayment
+        ? 'The reported amount paid exceeds the invoice total and requires payment-allocation review.'
+        : isConflict
+          ? 'The supplied payment status conflicts with another status claim or the reported payment amounts.'
+          : assessment.reportedStatus === 'approved'
+            ? 'Approval status does not establish that payment has been made or received.'
+            : 'The supplied text does not independently establish payment settlement.'
   const explanation = assessment.warnings.join(' ');
   const question = assessment.questions.join(' ');
   const finding: FinnlpFinancialReviewFinding = {
@@ -562,9 +578,13 @@ function applyDeterministicPaymentSafeguard(
   return {
     ...output,
     reviewStatus: 'insufficient_evidence',
+    decodedMeaning: [
+      removePaymentClaimSentences(output.decodedMeaning),
+      'The source contains payment-related information or the planner draft asserts a payment state. The deterministic assessment below separates source claims from verified settlement.',
+    ].filter(Boolean).join(' ').slice(0, 1_000),
     assessmentSummary: [
-      output.assessmentSummary,
-      'Payment-state review: source status labels and arithmetic do not independently prove that funds cleared or were allocated to this invoice.',
+      removePaymentClaimSentences(output.assessmentSummary),
+      'Payment-state review: source status labels, planner-draft wording, and arithmetic do not independently prove that funds cleared or were allocated to this invoice.',
       ...assessment.warnings,
     ].filter(Boolean).join(' ').slice(0, 1_000),
     findings: [
@@ -585,12 +605,12 @@ function applyDeterministicPaymentSafeguard(
       ...assessment.questions,
     ].slice(-4),
     nextStepForMainAgent: [
-      output.nextStepForMainAgent,
+      removePaymentClaimSentences(output.nextStepForMainAgent),
       'Keep payment settlement separate from approval and generic invoice status. Confirm the source-stated amount paid, remaining balance, payment allocation, and receipt/remittance evidence; do not infer settlement from a status label or a calculated balance.',
     ].filter(Boolean).join(' ').slice(0, 500),
     handoffMessage: [
-      output.handoffMessage,
-      'FinNLP payment-state safeguard: a payment status label is not independent proof of cleared funds.',
+      removePaymentClaimSentences(output.handoffMessage),
+      'FinNLP payment-state safeguard: a payment status label or planner-draft assertion is not independent proof of cleared funds.',
       ...assessment.warnings,
       ...assessment.questions,
       'Do not resolve conflicting or ambiguous payment information by guessing. Human review is required; no financial execution is approved.',
@@ -608,11 +628,37 @@ export function applyDeterministicFinancialChecks(
     ...(input.evidence ?? []).flatMap((item) => [item.title, item.excerpt]),
   ].join('\n').replace(/\s+/g, ' ');
   const rateGuardedOutput = applyExplicitMissingUnitRateSafeguard(originalOutput, sourceText);
-  const deterministicChecks = analyzeFinancialArithmetic(
+  const baseDeterministicChecks = analyzeFinancialArithmetic(
     [input.claim, input.draftAnswer ?? ''].join('\n'),
     input.claim,
     input.claim,
   );
+  const draftContainsPaymentAssertion = Boolean(
+    input.draftAnswer && paymentAssertionPattern.test(input.draftAnswer),
+  );
+  const paymentAssessment = baseDeterministicChecks.paymentAssessment.status === 'not_indicated' &&
+    draftContainsPaymentAssertion
+      ? {
+          ...baseDeterministicChecks.paymentAssessment,
+          status: 'ambiguous' as const,
+          indicators: [
+            ...baseDeterministicChecks.paymentAssessment.indicators,
+            'draft_payment_assertion_unsupported' as const,
+          ],
+          warnings: [
+            ...baseDeterministicChecks.paymentAssessment.warnings,
+            'The planner draft asserts a payment state, but the source claim contains no payment status, amount-paid value, balance-due value, or payment record. Do not promote draft wording into a source fact.',
+          ],
+          questions: [
+            ...baseDeterministicChecks.paymentAssessment.questions,
+            'What source invoice field and payment record, receipt, remittance advice, or bank record supports the planner draft payment assertion?',
+          ],
+        }
+      : baseDeterministicChecks.paymentAssessment;
+  const deterministicChecks = {
+    ...baseDeterministicChecks,
+    paymentAssessment,
+  };
   const taxGuardedOutput = applyDeterministicTaxTreatmentSafeguard(
     rateGuardedOutput,
     deterministicChecks.taxTreatment,

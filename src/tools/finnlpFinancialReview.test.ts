@@ -4,6 +4,7 @@ import {
   createFinnlpFinancialReviewTool,
   isFinnlpFinancialReviewInput,
   type FinnlpFinancialReviewInput,
+  type FinnlpFinancialReviewOutput,
 } from './finnlpFinancialReview';
 import { FinnlpNewsProviderError } from './finnlpCompanyNews';
 
@@ -352,21 +353,22 @@ describe('FinNLP core financial agent', () => {
 
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.output.reviewStatus).toBe('insufficient_evidence');
-      expect(result.output.deterministicChecks?.paymentAssessment).toMatchObject({
+      const output = result.output as FinnlpFinancialReviewOutput;
+      expect(output.reviewStatus).toBe('insufficient_evidence');
+      expect(output.deterministicChecks?.paymentAssessment).toMatchObject({
         status: 'ambiguous',
         reportedStatus: null,
       });
-      expect(result.output.ambiguities.some((item) =>
+      expect(output.ambiguities.some((item) =>
         item.term === 'Payment status' &&
         item.clarificationQuestion.includes('payment, approval, or invoice processing'))).toBe(true);
-      expect(result.output.findings.some((item) =>
+      expect(output.findings.some((item) =>
         item.basis === 'payment_status_context' &&
         item.assessment === 'not_verifiable')).toBe(true);
-      expect(result.output.handoffMessage).toContain(
+      expect(output.handoffMessage).toContain(
         'a payment status label is not independent proof of cleared funds',
       );
-      expect(result.output.handoffMessage).not.toContain(
+      expect(output.handoffMessage).not.toContain(
         'payment status was confirmed as paid',
       );
     }

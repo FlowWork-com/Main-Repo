@@ -64,7 +64,7 @@ export type PaymentStatusIndicator =
   | 'payment_status_amount_conflict';
 
 export interface DeterministicPaymentAssessment {
-  readonly status: 'not_indicated' | 'reported_unverified' | 'amounts_reconciled' | 'mismatch_detected' | 'ambiguous' | 'conflicting_claims';
+  readonly status: 'not_indicated' | 'reported_unverified' | 'amounts_reconciled' | 'mismatch_detected' | 'potential_overpayment' | 'ambiguous' | 'conflicting_claims';
   readonly reportedStatus: PaymentStatusClaim | null;
   readonly indicators: readonly PaymentStatusIndicator[];
   readonly warnings: readonly string[];
@@ -717,13 +717,15 @@ function analyzePaymentAssessment(
     ? 'ambiguous'
     : conflictingClaims
       ? 'conflicting_claims'
-      : reconciliation && reconciliation.status === 'mismatch'
-        ? 'mismatch_detected'
-        : amounts.amountPaid && amounts.balanceDue && amounts.invoiceTotal && reconciliation?.status === 'consistent'
-          ? 'amounts_reconciled'
-          : hasPaymentInformation
-            ? 'reported_unverified'
-            : 'not_indicated';
+      : indicators.includes('potential_overpayment')
+        ? 'potential_overpayment'
+        : reconciliation && reconciliation.status === 'mismatch'
+          ? 'mismatch_detected'
+          : amounts.amountPaid && amounts.balanceDue && amounts.invoiceTotal && reconciliation?.status === 'consistent'
+            ? 'amounts_reconciled'
+            : hasPaymentInformation
+              ? 'reported_unverified'
+              : 'not_indicated';
 
   return {
     status,

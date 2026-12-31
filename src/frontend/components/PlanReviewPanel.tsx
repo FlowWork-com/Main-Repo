@@ -283,7 +283,8 @@ export function PlanReviewPanel({
   async function applyClarificationDecisions() {
     if (!proposal || !canAccessWorkspace || proposal.decision !== 'proposed' || busy) return;
     const clarifications = proposal.plan.clarifications ?? [];
-    if (!clarifications.length || clarifications.some((item) => item.decision === 'pending')) return;
+    if (!clarifications.length || clarifications.some((item) =>
+      isClarificationActive(item, clarifications) && item.decision === 'pending')) return;
     setBusy(true);
     setError('');
     try {

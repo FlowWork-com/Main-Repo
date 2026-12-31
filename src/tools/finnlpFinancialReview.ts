@@ -524,7 +524,7 @@ function applyDeterministicTaxTreatmentSafeguard(
 
 
 const paymentAssertionPattern =
-  /\b(?:paid\s+in\s+full|fully\s+paid|partially\s+paid|part[- ]paid|unpaid|settled(?:\s+in\s+full)?|payment\s+(?:is\s+)?(?:pending|received|made|cleared)|pending\s+payment|amount\s+paid|balance\s+due)\b/i;
+  /\b(?:paid\s+in\s+full|fully\s+paid|partially\s+paid|part[- ]paid|unpaid|settled(?:\s+in\s+full)?|(?:is|was|has been|already)\s+paid|payment\s+(?:is\s+)?(?:pending|received|made|cleared)|pending\s+payment|status(?:\s+is)?\s*[:=]\s*pending|amount\s+paid|balance\s+due)\b/i;
 const paymentClaimSentencePattern =
   /\b(?:payment|paid|unpaid|settled|settlement|amount paid|balance due|overpayment|remittance)\b/i;
 

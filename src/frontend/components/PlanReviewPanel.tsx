@@ -46,6 +46,7 @@ export function PlanReviewPanel({
   const [runStatus, setRunStatus] = useState<'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | ''>('');
   const [runPauseReason, setRunPauseReason] = useState('');
   const [stepStatuses, setStepStatuses] = useState<Record<string, string>>({});
+  const [clarificationDrafts, setClarificationDrafts] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let active = true;
@@ -130,6 +131,7 @@ export function PlanReviewPanel({
       const saved = await loadPlanById(client, taskId, returned.id);
       if (!saved || saved.decision !== 'proposed') throw new Error('INVALID_RESPONSE');
       setProposal(saved);
+      setClarificationDrafts({});
     } catch (caught) {
       setError(plannerMessage(caught));
     } finally {
@@ -223,6 +225,60 @@ export function PlanReviewPanel({
     }
   }
 
+  async function saveClarificationDecision(
+    clarificationId: string,
+    decision: 'answered' | 'ignored',
+    answer: string | null,
+  ) {
+    if (!proposal || !canAccessWorkspace || proposal.decision !== 'proposed' || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { error: saveError } = await client.rpc('decide_workflow_plan_clarification', {
+        p_plan_id: proposal.id,
+        p_clarification_id: clarificationId,
+        p_decision: decision,
+        p_answer: answer,
+      });
+      if (saveError) throw new Error('CLARIFICATION_SAVE_FAILED');
+      const saved = await loadPlanById(client, taskId, proposal.id);
+      if (!saved) throw new Error('CLARIFICATION_INVALID_RESPONSE');
+      setProposal(saved);
+      setClarificationDrafts((current) => {
+        const next = { ...current };
+        delete next[clarificationId];
+        return next;
+      });
+    } catch {
+      setError('Unable to save this clarification decision. Reload the plan and retry.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyClarificationDecisions() {
+    if (!proposal || !canAccessWorkspace || proposal.decision !== 'proposed' || busy) return;
+    const clarifications = proposal.plan.clarifications ?? [];
+    if (!clarifications.length || clarifications.some((item) => item.decision === 'pending')) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { error: applyError } = await client.rpc('apply_workflow_plan_clarifications', {
+        p_plan_id: proposal.id,
+      });
+      if (applyError) throw new Error('CLARIFICATION_APPLY_FAILED');
+      const saved = await loadPlanById(client, taskId, proposal.id);
+      if (!saved || (saved.plan.clarifications ?? []).some((item) => !item.applied)) {
+        throw new Error('CLARIFICATION_INVALID_RESPONSE');
+      }
+      setProposal(saved);
+    } catch {
+      setError('Unable to apply the clarification decisions. Reload the plan and retry.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function decide(decision: 'accepted' | 'rejected') {
     if (!proposal || !canAccessWorkspace || proposal.decision !== 'proposed') return;
     setBusy(true);
@@ -244,6 +300,10 @@ export function PlanReviewPanel({
       setBusy(false);
     }
   }
+
+  const clarifications = proposal?.plan.clarifications ?? [];
+  const clarificationsApplied = clarifications.length === 0 || clarifications.every((item) => item.applied);
+  const clarificationsReady = clarifications.length > 0 && clarifications.every((item) => item.decision !== 'pending');
 
   return (
     <section className="panel" aria-labelledby="plan-review-title">
@@ -287,6 +347,93 @@ export function PlanReviewPanel({
         <div className="form-stack">
           <h4>{proposal.plan.summary}</h4>
           <p>{proposal.plan.goal}</p>
+          {clarifications.length > 0 && (
+            <section className="panel" aria-labelledby="finnlp-clarifications-title">
+              <header className="task-detail__heading">
+                <div>
+                  <p className="eyebrow">FinNLP human clarification</p>
+                  <h4 id="finnlp-clarifications-title">Review clarification questions</h4>
+                </div>
+                <span className="status-pill">
+                  {clarifications.filter((item) => item.applied).length}/{clarifications.length} applied
+                </span>
+              </header>
+              <p className="notice">
+                Answer each question or explicitly ignore it, then apply the decisions. Applying records your choices;
+                it does not verify source claims, approve the plan, or authorize execution.
+              </p>
+              {clarifications.map((item) => (
+                <article className="form-stack" key={item.id}>
+                  <h5>{item.term}</h5>
+                  <p>{item.question}</p>
+                  <p role="status">
+                    {item.decision === 'pending' ? 'Awaiting your decision'
+                      : item.decision === 'answered' ? 'Answer saved'
+                      : 'Ignored — remains unresolved'}
+                    {item.applied ? ' · Applied to this review' : ''}
+                  </p>
+                  {!item.applied && proposal.decision === 'proposed' && taskStatus === 'Planning' && (
+                    <>
+                      <label>
+                        Answer
+                        <textarea
+                          aria-label={`Answer for ${item.term}`}
+                          maxLength={2000}
+                          onChange={(event) => setClarificationDrafts((current) => ({
+                            ...current,
+                            [item.id]: event.target.value,
+                          }))}
+                          rows={2}
+                          value={clarificationDrafts[item.id] ?? item.answer ?? ''}
+                        />
+                      </label>
+                      <div className="task-actions">
+                        <button
+                          className="button"
+                          disabled={busy || !(clarificationDrafts[item.id] ?? item.answer ?? '').trim()}
+                          onClick={() => void saveClarificationDecision(
+                            item.id,
+                            'answered',
+                            (clarificationDrafts[item.id] ?? item.answer ?? '').trim(),
+                          )}
+                          type="button"
+                        >
+                          Save answer
+                        </button>
+                        <button
+                          className="button button--secondary"
+                          disabled={busy || item.decision === 'ignored'}
+                          onClick={() => void saveClarificationDecision(item.id, 'ignored', null)}
+                          type="button"
+                        >
+                          Ignore
+                        </button>
+                      </div>
+                    </>
+                  )}
+                  {item.applied && item.decision === 'answered' && item.answer && (
+                    <p><strong>Recorded answer:</strong> {item.answer}</p>
+                  )}
+                  {item.applied && item.decision === 'ignored' && (
+                    <p className="notice">This question remains unresolved and still requires source evidence or human review.</p>
+                  )}
+                </article>
+              ))}
+              {!clarificationsApplied && (
+                <button
+                  className="button"
+                  disabled={busy || !clarificationsReady || !canAccessWorkspace || proposal.decision !== 'proposed' || taskStatus !== 'Planning'}
+                  onClick={() => void applyClarificationDecisions()}
+                  type="button"
+                >
+                  {busy ? 'Saving…' : 'Apply decisions'}
+                </button>
+              )}
+              {clarificationsApplied && (
+                <p className="notice">Clarification decisions have been saved to this plan. Ignored items remain unresolved.</p>
+              )}
+            </section>
+          )}
           {proposal.plan.limitations.length > 0 && (
             <div className="notice">
               <strong>Limitations</strong>
@@ -373,7 +520,7 @@ export function PlanReviewPanel({
               </button>
               <button
                 className="button button--secondary"
-                disabled={busy || proposal.plan.validationStatus !== 'valid'}
+                disabled={busy || proposal.plan.validationStatus !== 'valid' || !clarificationsApplied}
                 onClick={() => void decide('accepted')}
                 type="button"
               >

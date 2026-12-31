@@ -1,4 +1,4 @@
-import { buildToolCatalogForPlanner, createPlannerError, validatePlan, type PlannerAdapter, type PlannerRequest, type WorkflowPlan } from '../../../src/planning/planning.ts';
+import { buildToolCatalogForPlanner, createPlannerError, validatePlan, type PlannerAdapter, type PlannerRequest, type PlanClarification, type WorkflowPlan } from '../../../src/planning/planning.ts';
 import { createPlannerAdapterFromEnvironment, type PlannerEnvironment } from '../../../src/planning/provider.ts';
 import { isCredentialLikeString } from '../../../src/tools/contracts.ts';
 import { FINNLP_FINANCIAL_REVIEW_TOOL_ID, applyDeterministicFinancialChecks, normalizeFinnlpFinancialReview, type FinnlpFinancialReviewer } from '../../../src/tools/finnlpFinancialReview.ts';
@@ -289,6 +289,7 @@ async function applyFinnlpReviewAndRefinePlan<Context>(
   }
 
   const reviewNotes = createFinNlpPlanNotes(review);
+  const clarifications = createFinNlpClarifications(review);
   try {
     const refinedResponse = await plannerAdapter.generatePlan({
       ...requestBody,
@@ -297,32 +298,65 @@ async function applyFinnlpReviewAndRefinePlan<Context>(
     });
     if (!refinedResponse.success) {
       dependencies.logFailure?.('FINNLP_PLAN_REFINEMENT_FAILED');
-      return appendPlanLimitations(
+      return withFinNlpClarifications(appendPlanLimitations(
         applyDeterministicFinancialCorrections(initialPlan, review),
         [
           'FinNLP supplied feedback, but the main planner could not revise its draft; the original plan structure was retained and deterministic arithmetic findings were applied. Human review remains required.',
           ...reviewNotes,
         ],
-      );
+      ), clarifications);
     }
     const refinedPlan = validatePlan(refinedResponse.plan, registry, {
       taskId: requestBody.taskId,
       goal: requestBody.goal,
     });
-    return appendPlanLimitations(
+    return withFinNlpClarifications(appendPlanLimitations(
       applyDeterministicFinancialCorrections(refinedPlan, review),
       reviewNotes,
-    );
+    ), clarifications);
   } catch {
     dependencies.logFailure?.('FINNLP_PLAN_REFINEMENT_INVALID');
-    return appendPlanLimitations(
+    return withFinNlpClarifications(appendPlanLimitations(
       applyDeterministicFinancialCorrections(initialPlan, review),
       [
         'FinNLP supplied feedback, but the main planner produced an invalid or unavailable revision; the original plan structure was retained and deterministic arithmetic findings were applied. Human review remains required.',
         ...reviewNotes,
       ],
-    );
+    ), clarifications);
   }
+}
+
+function createFinNlpClarifications(
+  review: NonNullable<ReturnType<typeof normalizeFinnlpFinancialReview>>,
+): readonly PlanClarification[] {
+  const candidates = [
+    ...review.ambiguities.map((item) => ({ term: item.term, question: item.clarificationQuestion })),
+    ...review.questionsForMainAgent.map((question) => ({ term: 'Additional financial review', question })),
+  ];
+  const seen = new Set<string>();
+  const unique = candidates.filter((item) => {
+    const question = item.question.trim();
+    const key = question.toLowerCase().replace(/\\s+/g, ' ');
+    if (!question || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 8);
+  return unique.map((item, index) => ({
+    id: `finnlp-${index + 1}`,
+    term: item.term.trim().slice(0, 120) || 'Financial review',
+    question: item.question.trim().slice(0, 600),
+    decision: 'pending',
+    answer: null,
+    applied: false,
+    appliedAt: null,
+  }));
+}
+
+function withFinNlpClarifications(
+  plan: WorkflowPlan,
+  clarifications: readonly PlanClarification[],
+): WorkflowPlan {
+  return { ...plan, clarifications };
 }
 
 function createFinNlpPlanNotes(

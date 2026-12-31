@@ -6,6 +6,7 @@ import { createServerToolExecutionService } from '../execute-tool/createService.
 import {
   createAdvancePlanRunHandler,
   parseAllowedOrigins,
+  requireDedicatedWorkerSecret,
 } from './handler.ts';
 
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
@@ -13,6 +14,10 @@ declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 const supabaseUrl = requiredEnvironment('SUPABASE_URL');
 const anonKey = requiredEnvironment('SUPABASE_ANON_KEY');
 const serviceRoleKey = requiredEnvironment('SUPABASE_SERVICE_ROLE_KEY');
+const workerSecret = requireDedicatedWorkerSecret(
+  Deno.env.get('FLOWWORK_PLAN_WORKER_SECRET'),
+  serviceRoleKey,
+);
 const serviceClient = createClient(supabaseUrl, serviceRoleKey, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
@@ -22,7 +27,7 @@ const handler = createAdvancePlanRunHandler<SupabaseClient>({
   // The service-role secret is server-only and is never returned to clients.
   // The function has verify_jwt=false so every request is authenticated here:
   // either a verified user JWT or this exact internal dispatch credential.
-  workerSecret: serviceRoleKey,
+  workerSecret,
   authenticate: createVerifiedAuthenticator((accessToken) =>
     createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: `Bearer ${accessToken}` } },
@@ -51,7 +56,7 @@ const handler = createAdvancePlanRunHandler<SupabaseClient>({
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-flowwork-worker-key': serviceRoleKey,
+        'x-flowwork-worker-key': workerSecret,
       },
       body: JSON.stringify({ planRunId: runId }),
     });
@@ -189,7 +194,7 @@ async function dispatchNext(runId: string): Promise<void> {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-flowwork-worker-key': serviceRoleKey,
+      'x-flowwork-worker-key': workerSecret,
     },
     body: JSON.stringify({ planRunId: runId }),
   });

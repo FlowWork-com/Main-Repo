@@ -20,6 +20,25 @@ export interface AdvancePlanRunDependencies<Context> {
   readonly logFailure?: (code: string) => void;
 }
 
+export function requireDedicatedWorkerSecret(
+  value: string | undefined,
+  serviceRoleKey: string,
+): string {
+  if (!value?.trim()) {
+    throw new Error('Missing required environment variable: FLOWWORK_PLAN_WORKER_SECRET');
+  }
+  if (value !== value.trim()) {
+    throw new Error('FLOWWORK_PLAN_WORKER_SECRET must not contain surrounding whitespace.');
+  }
+  if (value.length < 32) {
+    throw new Error('FLOWWORK_PLAN_WORKER_SECRET must be at least 32 characters.');
+  }
+  if (value === serviceRoleKey) {
+    throw new Error('FLOWWORK_PLAN_WORKER_SECRET must be distinct from SUPABASE_SERVICE_ROLE_KEY.');
+  }
+  return value;
+}
+
 export function parseAllowedOrigins(value: string | undefined): ReadonlySet<string> {
   return allowedOrigins(value);
 }

@@ -7,18 +7,20 @@ function assertEquals(actual: unknown, expected: unknown): void {
 import {
   createAdvancePlanRunHandler,
   parseAllowedOrigins,
+  requireDedicatedWorkerSecret,
 } from './handler.ts';
 
 const runId = '54000000-0000-4000-8000-000000000001';
 const userId = '41000000-0000-4000-8000-000000000001';
 
-function createHarness(authorized = true) {
+function createHarness(authorized = true, processError?: Error) {
   const scheduled: (() => Promise<void>)[] = [];
   const dispatched: string[] = [];
   const processed: string[] = [];
+  const loggedFailures: string[] = [];
   const handler = createAdvancePlanRunHandler({
     origins: parseAllowedOrigins('https://app.example.test'),
-    workerSecret: 'internal-worker-secret',
+    workerSecret: 'worker-only-secret-with-at-least-32-chars',
     authenticate: async (token: string) => token === 'valid-user-token'
       ? { userId, context: { token } }
       : null,
@@ -26,9 +28,13 @@ function createHarness(authorized = true) {
       authorized && actorId === userId && requestedRunId === runId,
     scheduleBackground: (task: () => Promise<void>) => { scheduled.push(task); },
     dispatchWorker: async (requestedRunId: string) => { dispatched.push(requestedRunId); },
-    processRun: async (requestedRunId: string) => { processed.push(requestedRunId); },
+    processRun: async (requestedRunId: string) => {
+      processed.push(requestedRunId);
+      if (processError) throw processError;
+    },
+    logFailure: (code: string) => { loggedFailures.push(code); },
   });
-  return { handler, scheduled, dispatched, processed };
+  return { handler, scheduled, dispatched, processed, loggedFailures };
 }
 
 function post(body: unknown, headers: Record<string, string> = {}) {
@@ -77,7 +83,7 @@ Deno.test('internal dispatch requires the server-only worker credential', async 
   assertEquals(scheduled.length, 0);
 
   const accepted = await handler(post({ planRunId: runId }, {
-    'x-flowwork-worker-key': 'internal-worker-secret',
+    'x-flowwork-worker-key': 'worker-only-secret-with-at-least-32-chars',
   }));
   assertEquals(accepted.status, 202);
   assertEquals(scheduled.length, 1);
@@ -92,4 +98,71 @@ Deno.test('rejects disallowed origins', async () => {
     authorization: 'Bearer valid-user-token',
   }));
   assertEquals(response.status, 403);
+});
+
+Deno.test('requires a dedicated high-entropy worker secret', () => {
+  const serviceRoleKey = 'service-role-key-that-is-not-the-worker-key';
+  const workerSecret = 'worker-only-secret-with-at-least-32-chars';
+
+  assertEquals(requireDedicatedWorkerSecret(workerSecret, serviceRoleKey), workerSecret);
+
+  for (const [candidate, expectedMessage] of [
+    [undefined, 'FLOWWORK_PLAN_WORKER_SECRET'],
+    ['', 'FLOWWORK_PLAN_WORKER_SECRET'],
+    ['short-worker-secret', 'at least 32 characters'],
+    [serviceRoleKey, 'distinct from SUPABASE_SERVICE_ROLE_KEY'],
+    ['  worker-only-secret-with-at-least-32-chars  ', 'surrounding whitespace'],
+  ] as const) {
+    let message = '';
+    try {
+      requireDedicatedWorkerSecret(candidate, serviceRoleKey);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    if (!message.includes(expectedMessage)) {
+      throw new Error(`Expected error containing "${expectedMessage}", got "${message}"`);
+    }
+  }
+});
+
+Deno.test('service-role credential cannot authenticate an internal worker request', async () => {
+  const { handler, scheduled, processed } = createHarness();
+  const serviceRoleKey = 'service-role-key-that-is-not-the-worker-key';
+
+  const denied = await handler(post({ planRunId: runId }, {
+    'x-flowwork-worker-key': serviceRoleKey,
+  }));
+  assertEquals(denied.status, 401);
+  assertEquals(scheduled.length, 0);
+  assertEquals(await denied.text(), JSON.stringify({
+    error: { code: 'INVALID_WORKER_AUTH', message: 'Worker authentication is invalid.' },
+  }));
+
+  const accepted = await handler(post({ planRunId: runId }, {
+    'x-flowwork-worker-key': 'worker-only-secret-with-at-least-32-chars',
+  }));
+  assertEquals(accepted.status, 202);
+  await scheduled[0]();
+  assertEquals(processed, [runId]);
+});
+
+Deno.test('worker failure logs use fixed codes and never expose credentials', async () => {
+  const workerSecret = 'worker-only-secret-with-at-least-32-chars';
+  const serviceRoleKey = 'service-role-key-that-is-not-the-worker-key';
+  const { handler, scheduled, loggedFailures } = createHarness(
+    true,
+    new Error(`provider failure sentinel: ${workerSecret} ${serviceRoleKey}`),
+  );
+
+  const response = await handler(post({ planRunId: runId }, {
+    'x-flowwork-worker-key': workerSecret,
+  }));
+  assertEquals(response.status, 202);
+  assertEquals(await response.text(), JSON.stringify({ accepted: true }));
+  await scheduled[0]();
+
+  assertEquals(loggedFailures, ['PLAN_WORKER_FAILED']);
+  if (loggedFailures.some((entry) => entry.includes(workerSecret) || entry.includes(serviceRoleKey))) {
+    throw new Error('A credential was exposed to the failure logger.');
+  }
 });

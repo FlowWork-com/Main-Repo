@@ -162,7 +162,9 @@ export function analyzeFinancialArithmetic(
   const paymentAmounts = extractAmounts(paymentSourceText);
   const amountPaid = paymentAmounts.get('amountPaid');
   const balanceDue = paymentAmounts.get('balanceDue');
-  const paymentInvoiceTotal = paymentAmounts.get('invoiceTotal');
+  const paymentInvoiceTotal = /\b(?:invoice\s+total|grand\s+total|total\s+amount)\b/i.test(paymentSourceText)
+    ? paymentAmounts.get('invoiceTotal')
+    : undefined;
   const paymentCurrenciesAreComparable = hasExplicitMatchingCurrency(
     [amountPaid, balanceDue, paymentInvoiceTotal].filter(
       (amount): amount is ParsedAmount => amount !== undefined,
@@ -295,7 +297,8 @@ export function analyzeFinancialArithmetic(
   const lineItemAnalysis = analyzeInvoiceLineItems(lineItemSourceText, subtotal);
   calculations.push(...lineItemAnalysis.calculations);
 
-  const financialAmountsPresent = amounts.size > 0;
+  const financialAmountsPresent = [...amounts.keys()].some((key) =>
+    key !== 'amountPaid' && key !== 'balanceDue');
   const reportingPeriods = extractReportingPeriods(text);
   const periodCoverage = analyzeReportingPeriodCoverage(text, reportingPeriods);
   const reportingPeriodProvided = reportingPeriods.length > 0 || hasReportingPeriod(text);
@@ -346,10 +349,10 @@ export function analyzeFinancialArithmetic(
     paymentAssessment.status === 'mismatch_detected' ||
     paymentAssessment.status === 'conflicting_claims';
   return {
-    status: calculations.length === 0
-      ? 'not_assessed'
-      : hasMismatch
-        ? 'mismatch_detected'
+    status: hasMismatch
+      ? 'mismatch_detected'
+      : calculations.length === 0
+        ? 'not_assessed'
         : 'no_mismatch_detected',
     calculations,
     taxTreatment,
@@ -595,8 +598,8 @@ function analyzePaymentAssessment(
 
   const phraseRules: readonly { status: PaymentStatusClaim; pattern: RegExp }[] = [
     { status: 'partially_paid', pattern: /\b(?:partially paid|part[- ]paid|partial payment received)\b/i },
-    { status: 'paid', pattern: /\b(?:paid in full|fully paid|settled in full|payment received)\b/i },
-    { status: 'unpaid', pattern: /\b(?:unpaid|not yet paid|payment not received|no payment received)\b/i },
+    { status: 'paid', pattern: /\b(?:paid in full|fully paid|settled(?: in full)?|payment received)\b/i },
+    { status: 'unpaid', pattern: /\b(?:unpaid|not\s+(?:yet\s+)?paid|payment not received|no payment received)\b/i },
     { status: 'pending', pattern: /\b(?:payment pending|pending payment|awaiting payment)\b/i },
   ];
   for (const rule of phraseRules) {

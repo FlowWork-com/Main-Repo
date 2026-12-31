@@ -73,6 +73,8 @@ export interface PlanClarification {
   readonly id: string;
   readonly term: string;
   readonly question: string;
+  /** Earlier clarification that must be answered before this follow-up becomes active. */
+  readonly dependsOn?: string;
   readonly decision: PlanClarificationDecision;
   readonly answer: string | null;
   readonly applied: boolean;

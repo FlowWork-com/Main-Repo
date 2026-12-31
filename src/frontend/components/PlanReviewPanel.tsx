@@ -12,7 +12,12 @@ interface PersistedPlan {
   readonly plan: WorkflowPlan;
 }
 
-function isClarificationActive(
+function clarificationAnswerConfirmsAmount(
+  answer: string | null,
+  condition: PlanClarification['dependsOnAmount'],
+): boolean {
+  if (!answer || !condition) return false;
+  const amount = String(condition.amount).replace(/[.*+?^\${}()|[\]\\]/g, '\\function isClarificationActive(
   item: PlanClarification,
   clarifications: readonly PlanClarification[],
   visited = new Set<string>(),
@@ -24,6 +29,24 @@ function isClarificationActive(
   const nextVisited = new Set(visited);
   nextVisited.add(item.id);
   return isClarificationActive(parent, clarifications, nextVisited);
+}');
+  const normalizedAnswer = answer.replace(/,/g, '').replace(/\.(?!\d)/g, ' ');
+  return new RegExp(`(?:^|[^0-9.])${amount}(?:\\.0{1,2})?(?:$|[^0-9.])`).test(normalizedAnswer);
+}
+
+function isClarificationActive(
+  item: PlanClarification,
+  clarifications: readonly PlanClarification[],
+  visited = new Set<string>(),
+): boolean {
+  if (!item.dependsOn) return true;
+  if (visited.has(item.id)) return false;
+  const parent = clarifications.find((candidate) => candidate.id === item.dependsOn);
+  if (!parent || parent.decision !== 'answered') return false;
+  if (item.dependsOnAmount && !clarificationAnswerConfirmsAmount(parent.answer, item.dependsOnAmount)) return false;
+  const nextVisited = new Set(visited);
+  nextVisited.add(item.id);
+  return isClarificationActive(parent, clarifications, nextVisited);
 }
 
 function clarificationDependencyMessage(
@@ -31,9 +54,17 @@ function clarificationDependencyMessage(
   clarifications: readonly PlanClarification[],
 ): string {
   const parent = clarifications.find((candidate) => candidate.id === item.dependsOn);
-  return parent?.decision === 'ignored'
-    ? 'Follow-up skipped because its prerequisite was ignored. The original issue remains unresolved.'
-    : 'Follow-up available after its prerequisite is answered.';
+  if (parent?.decision === 'ignored') {
+    return 'Follow-up skipped because its prerequisite was ignored. The original issue remains unresolved.';
+  }
+  if (parent?.decision === 'answered' && item.dependsOnAmount &&
+    !clarificationAnswerConfirmsAmount(parent.answer, item.dependsOnAmount)) {
+    const expected = `${item.dependsOnAmount.currency} ${new Intl.NumberFormat('en-IN', {
+      maximumFractionDigits: 2,
+    }).format(item.dependsOnAmount.amount)}`;
+    return `Follow-up not activated because the answer did not confirm ${expected}. The source conflict remains unresolved.`;
+  }
+  return 'Follow-up available after its prerequisite is answered.';
 }
 
 const registry = new ToolRegistry();

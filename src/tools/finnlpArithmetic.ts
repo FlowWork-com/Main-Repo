@@ -344,6 +344,8 @@ function parseLineItemBlocks(text: string): string[] {
     return completeParagraphs;
   }
 
+  quantityLabelPattern.lastIndex = 0;
+  unitPriceLabelPattern.lastIndex = 0;
   const quantityMatches = [...normalized.matchAll(quantityLabelPattern)];
   const unitPriceMatches = [...normalized.matchAll(unitPriceLabelPattern)];
   return quantityMatches.length === 1 && unitPriceMatches.length === 1 ? [normalized] : [];
@@ -402,6 +404,8 @@ function analyzeInvoiceLineItems(
   const calculations: FinancialArithmeticCheck[] = [];
   const contextWarnings: string[] = [];
   if (blocks.length === 0) {
+    quantityLabelPattern.lastIndex = 0;
+    unitPriceLabelPattern.lastIndex = 0;
     const quantities = [...text.matchAll(quantityLabelPattern)];
     const rates = [...text.matchAll(unitPriceLabelPattern)];
     if (quantities.length > 1 || rates.length > 1) {

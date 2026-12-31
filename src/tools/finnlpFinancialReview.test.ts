@@ -387,7 +387,7 @@ describe('FinNLP core financial agent', () => {
     const tool = createFinnlpFinancialReviewTool(undefined, reviewer);
     const result = await tool.execute(context, {
       claim: 'Invoice total: INR 1,180.00.',
-      draftAnswer: 'The invoice is fully paid and settled.',
+      draftAnswer: 'The invoice has been paid.',
     });
 
     expect(result.success).toBe(true);

@@ -353,7 +353,7 @@ describe('FinNLP core financial agent', () => {
 
     expect(result.success).toBe(true);
     if (result.success) {
-      const output = result.output as FinnlpFinancialReviewOutput;
+      const output = result.output as unknown as FinnlpFinancialReviewOutput;
       expect(output.reviewStatus).toBe('insufficient_evidence');
       expect(output.deterministicChecks?.paymentAssessment).toMatchObject({
         status: 'ambiguous',
@@ -392,7 +392,7 @@ describe('FinNLP core financial agent', () => {
 
     expect(result.success).toBe(true);
     if (result.success) {
-      const output = result.output as FinnlpFinancialReviewOutput;
+      const output = result.output as unknown as FinnlpFinancialReviewOutput;
       expect(output.reviewStatus).toBe('insufficient_evidence');
       expect(output.deterministicChecks?.paymentAssessment.indicators).toContain(
         'draft_payment_assertion_unsupported',

@@ -610,7 +610,7 @@ function applyDeterministicPaymentSafeguard(
     ].filter(Boolean).join(' ').slice(0, 500),
     handoffMessage: [
       removePaymentClaimSentences(output.handoffMessage),
-      'FinNLP payment-state safeguard: a payment status label or planner-draft assertion is not independent proof of cleared funds.',
+      'FinNLP payment-state safeguard: a payment status label is not independent proof of cleared funds. A planner-draft assertion is also not independent proof of cleared funds.',
       ...assessment.warnings,
       ...assessment.questions,
       'Do not resolve conflicting or ambiguous payment information by guessing. Human review is required; no financial execution is approved.',

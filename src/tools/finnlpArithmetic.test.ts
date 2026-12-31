@@ -574,4 +574,22 @@ describe('deterministic FinNLP financial arithmetic', () => {
     expect(result.contextWarnings.join(' ')).not.toContain('No reporting period');
   });
 
+
+  it('uses the explicit invoice total instead of an earlier amount-due field', () => {
+    const result = analyzeFinancialArithmetic([
+      'Amount due: INR 680.00',
+      'Amount paid: INR 500.00',
+      'Invoice total: INR 1,180.00',
+      'Balance due: INR 680.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.calculations).toMatchObject([{
+      id: 'payment-reconciliation',
+      status: 'consistent',
+      expectedAmount: 1_180,
+      reportedAmount: 1_180,
+    }]);
+    expect(result.paymentAssessment.status).toBe('amounts_reconciled');
+  });
+
 });

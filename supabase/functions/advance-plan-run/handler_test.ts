@@ -13,10 +13,11 @@ import {
 const runId = '54000000-0000-4000-8000-000000000001';
 const userId = '41000000-0000-4000-8000-000000000001';
 
-function createHarness(authorized = true) {
+function createHarness(authorized = true, processError?: Error) {
   const scheduled: (() => Promise<void>)[] = [];
   const dispatched: string[] = [];
   const processed: string[] = [];
+  const loggedFailures: string[] = [];
   const handler = createAdvancePlanRunHandler({
     origins: parseAllowedOrigins('https://app.example.test'),
     workerSecret: 'worker-only-secret-with-at-least-32-chars',
@@ -27,9 +28,13 @@ function createHarness(authorized = true) {
       authorized && actorId === userId && requestedRunId === runId,
     scheduleBackground: (task: () => Promise<void>) => { scheduled.push(task); },
     dispatchWorker: async (requestedRunId: string) => { dispatched.push(requestedRunId); },
-    processRun: async (requestedRunId: string) => { processed.push(requestedRunId); },
+    processRun: async (requestedRunId: string) => {
+      processed.push(requestedRunId);
+      if (processError) throw processError;
+    },
+    logFailure: (code: string) => { loggedFailures.push(code); },
   });
-  return { handler, scheduled, dispatched, processed };
+  return { handler, scheduled, dispatched, processed, loggedFailures };
 }
 
 function post(body: unknown, headers: Record<string, string> = {}) {
@@ -139,4 +144,25 @@ Deno.test('service-role credential cannot authenticate an internal worker reques
   assertEquals(accepted.status, 202);
   await scheduled[0]();
   assertEquals(processed, [runId]);
+});
+
+Deno.test('worker failure logs use fixed codes and never expose credentials', async () => {
+  const workerSecret = 'worker-only-secret-with-at-least-32-chars';
+  const serviceRoleKey = 'service-role-key-that-is-not-the-worker-key';
+  const { handler, scheduled, loggedFailures } = createHarness(
+    true,
+    new Error(`provider failure sentinel: ${workerSecret} ${serviceRoleKey}`),
+  );
+
+  const response = await handler(post({ planRunId: runId }, {
+    'x-flowwork-worker-key': workerSecret,
+  }));
+  assertEquals(response.status, 202);
+  assertEquals(await response.text(), JSON.stringify({ accepted: true }));
+  await scheduled[0]();
+
+  assertEquals(loggedFailures, ['PLAN_WORKER_FAILED']);
+  if (loggedFailures.some((entry) => entry.includes(workerSecret) || entry.includes(serviceRoleKey))) {
+    throw new Error('A credential was exposed to the failure logger.');
+  }
 });

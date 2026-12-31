@@ -326,4 +326,50 @@ describe('FinNLP core financial agent', () => {
       error: { code: 'EXECUTOR_UNAVAILABLE' },
     });
   });
+
+  it('keeps generic pending status ambiguous and does not let a planner draft turn it into payment evidence', async () => {
+    const reviewer = {
+      reviewFinancialClaim: vi.fn(async () => ({
+        ...reviewResult([]),
+        assessmentSummary: 'The invoice is paid.',
+        findings: [{
+          statement: 'The invoice has been paid.',
+          assessment: 'supports_claim',
+          explanation: 'The draft describes it as paid.',
+          sourceIds: [],
+        }],
+      })),
+    };
+    const tool = createFinnlpFinancialReviewTool(undefined, reviewer);
+    const result = await tool.execute(context, {
+      claim: [
+        'Invoice number: INV-204',
+        'Status: pending',
+        'Invoice total: INR 1,180.00',
+      ].join(String.fromCharCode(10)),
+      draftAnswer: 'The invoice is paid and settled.',
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.output.reviewStatus).toBe('insufficient_evidence');
+      expect(result.output.deterministicChecks?.paymentAssessment).toMatchObject({
+        status: 'ambiguous',
+        reportedStatus: null,
+      });
+      expect(result.output.ambiguities.some((item) =>
+        item.term === 'Payment status' &&
+        item.clarificationQuestion.includes('payment, approval, or invoice processing'))).toBe(true);
+      expect(result.output.findings.some((item) =>
+        item.basis === 'payment_status_context' &&
+        item.assessment === 'not_verifiable')).toBe(true);
+      expect(result.output.handoffMessage).toContain(
+        'a payment status label is not independent proof of cleared funds',
+      );
+      expect(result.output.handoffMessage).not.toContain(
+        'payment status was confirmed as paid',
+      );
+    }
+  });
+
 });

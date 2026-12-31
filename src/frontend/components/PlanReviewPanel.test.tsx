@@ -87,15 +87,23 @@ function createClient(initialDecision: 'proposed' | 'accepted' | 'rejected' = 'p
       };
     }
     if (name === 'apply_workflow_plan_clarifications' && record) {
+      const currentClarifications = record.plan.clarifications;
       record = {
         ...record,
         plan: {
           ...record.plan,
-          clarifications: record.plan.clarifications.map((item) => ({
-            ...item,
-            applied: true,
-            appliedAt: '2026-12-30T19:00:00.000Z',
-          })),
+          clarifications: currentClarifications.map((item) => {
+            const prerequisite = item.dependsOn
+              ? currentClarifications.find((candidate) => candidate.id === item.dependsOn)
+              : undefined;
+            const skipped = prerequisite?.decision === 'ignored';
+            return {
+              ...item,
+              ...(skipped ? { decision: 'ignored' as const, answer: null } : {}),
+              applied: true,
+              appliedAt: '2026-12-30T19:00:00.000Z',
+            };
+          }),
         },
       };
     }
@@ -194,6 +202,24 @@ describe('PlanReviewPanel', () => {
 
     expect(await screen.findByText('After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.')).toBeInTheDocument();
     expect(screen.queryByText('Follow-up available after its prerequisite is answered.')).not.toBeInTheDocument();
+  });
+
+  it('skips a dependent FinNLP follow-up when its prerequisite is ignored', async () => {
+    const { client } = createClient('proposed', true, true);
+    render(
+      <PlanReviewPanel client={client} canAccessWorkspace taskId={taskId} taskStatus="Planning" taskTitle="Task" />,
+    );
+
+    expect(await screen.findByText('What GST rate is established by the source evidence?')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Ignore' })[0]);
+
+    expect(await screen.findByText('Ignored — remains unresolved')).toBeInTheDocument();
+    expect(screen.queryByText('After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.')).not.toBeInTheDocument();
+    expect(screen.getByText('Follow-up skipped because its prerequisite was ignored. The original issue remains unresolved.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply decisions' }));
+    expect(await screen.findByText('Clarification decisions have been saved to this plan. Ignored items remain unresolved.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Apply decisions' })).not.toBeInTheDocument();
   });
 
   it('starts a durable run and dispatches the bounded worker after one explicit start action', async () => {

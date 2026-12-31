@@ -69,12 +69,19 @@ export interface PlanStep {
 
 export type PlanClarificationDecision = 'pending' | 'answered' | 'ignored';
 
+export interface PlanClarificationAmountCondition {
+  readonly currency: string;
+  readonly amount: number;
+}
+
 export interface PlanClarification {
   readonly id: string;
   readonly term: string;
   readonly question: string;
   /** Earlier clarification that must be answered before this follow-up becomes active. */
   readonly dependsOn?: string;
+  /** The prerequisite answer must contain this amount before the follow-up activates. */
+  readonly dependsOnAmount?: PlanClarificationAmountCondition;
   readonly decision: PlanClarificationDecision;
   readonly answer: string | null;
   readonly applied: boolean;
@@ -307,6 +314,19 @@ function normalizePlanClarifications(value: unknown): readonly PlanClarification
       (!dependsOn || !seenIds.has(dependsOn))) {
       throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} dependency is invalid.`);
     }
+    let dependsOnAmount: PlanClarificationAmountCondition | undefined;
+    if (record.dependsOnAmount !== undefined && record.dependsOnAmount !== null) {
+      if (!dependsOn || !record.dependsOnAmount || typeof record.dependsOnAmount !== 'object' ||
+        Array.isArray(record.dependsOnAmount)) {
+        throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} amount condition is invalid.`);
+      }
+      const condition = record.dependsOnAmount as Record<string, unknown>;
+      if (typeof condition.currency !== 'string' || !/^[A-Z]{3}$/.test(condition.currency) ||
+        typeof condition.amount !== 'number' || !Number.isFinite(condition.amount) || condition.amount <= 0) {
+        throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} amount condition is invalid.`);
+      }
+      dependsOnAmount = Object.freeze({ currency: condition.currency, amount: condition.amount });
+    }
     const decision = record.decision === undefined ? 'pending' : record.decision;
     if (decision !== 'pending' && decision !== 'answered' && decision !== 'ignored') {
       throw createPlannerError('INVALID_RESPONSE', `Clarification ${index + 1} decision is invalid.`);
@@ -336,6 +356,7 @@ function normalizePlanClarifications(value: unknown): readonly PlanClarification
       term,
       question,
       ...(dependsOn ? { dependsOn } : {}),
+      ...(dependsOnAmount ? { dependsOnAmount } : {}),
       decision,
       answer,
       applied,

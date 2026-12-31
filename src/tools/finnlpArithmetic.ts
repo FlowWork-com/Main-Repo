@@ -163,9 +163,7 @@ export function analyzeFinancialArithmetic(
   const paymentAmounts = extractAmounts(paymentSourceText);
   const amountPaid = paymentAmounts.get('amountPaid');
   const balanceDue = paymentAmounts.get('balanceDue');
-  const paymentInvoiceTotal = /\b(?:invoice\s+total|grand\s+total|total\s+amount)\b/i.test(paymentSourceText)
-    ? paymentAmounts.get('invoiceTotal')
-    : undefined;
+  const paymentInvoiceTotal = extractExplicitInvoiceTotal(paymentSourceText);
   const paymentCurrenciesAreComparable = hasExplicitMatchingCurrency(
     [amountPaid, balanceDue, paymentInvoiceTotal].filter(
       (amount): amount is ParsedAmount => amount !== undefined,
@@ -557,6 +555,25 @@ function extractTaxRate(text: string): number | null {
   return Number.isFinite(rate) && rate >= 0 && rate <= 100 ? rate : null;
 }
 
+
+
+function extractExplicitInvoiceTotal(text: string): ParsedAmount | undefined {
+  const labelPattern = /\b(?:invoice\s+total|grand\s+total|total\s+amount)\b(?!\s+(?:paid|received|due|outstanding))/gi;
+  const labels = [...text.matchAll(labelPattern)];
+  if (labels.length !== 1) return undefined;
+  const label = labels[0];
+  const start = (label.index ?? 0) + label[0].length;
+  const parsed = amountAfterLabel.exec(text.slice(start));
+  if (!parsed) return undefined;
+  const amount = Number(parsed[2].replaceAll(',', ''));
+  if (!Number.isFinite(amount) || amount < 0) return undefined;
+  return {
+    key: 'invoiceTotal',
+    label: 'explicit invoice total',
+    amount,
+    currency: normalizeCurrency(parsed[1]),
+  };
+}
 
 function hasExplicitMatchingCurrency(amounts: readonly ParsedAmount[]): boolean {
   if (amounts.length < 2 || amounts.some((amount) => amount.currency === null)) return false;

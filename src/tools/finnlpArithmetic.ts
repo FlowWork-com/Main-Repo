@@ -70,6 +70,19 @@ interface ParsedAmount {
   readonly currency: string | null;
 }
 
+interface ParsedInvoiceLineItem {
+  readonly index: number;
+  readonly description: string | null;
+  readonly quantity: number;
+  readonly unitPrice: ParsedAmount;
+  readonly reportedAmount: ParsedAmount | null;
+}
+
+interface InvoiceLineItemAnalysis {
+  readonly calculations: readonly FinancialArithmeticCheck[];
+  readonly contextWarnings: readonly string[];
+}
+
 const amountPatterns: readonly {
   readonly key: AmountKey;
   readonly label: string;
@@ -95,7 +108,7 @@ const amountPatterns: readonly {
 const amountAfterLabel =
   /^\s*(?:(?:is|are|was|were|of|at|as|equals?|reported\s+as)\s+|[:=]\s*)?(INR|Rs\.?|rupees|₹|USD|US\$|EUR|€|GBP|£|JPY|¥|\$)?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)/i;
 
-export function analyzeFinancialArithmetic(text: string): DeterministicFinancialChecks {
+export function analyzeFinancialArithmetic(text: string, lineItemSourceText = text): DeterministicFinancialChecks {
   const amounts = extractAmounts(text);
   const calculations: FinancialArithmeticCheck[] = [];
   const get = (key: AmountKey) => amounts.get(key);
@@ -222,6 +235,9 @@ export function analyzeFinancialArithmetic(text: string): DeterministicFinancial
     }));
   }
 
+  const lineItemAnalysis = analyzeInvoiceLineItems(lineItemSourceText, subtotal);
+  calculations.push(...lineItemAnalysis.calculations);
+
   const financialAmountsPresent = amounts.size > 0;
   const reportingPeriods = extractReportingPeriods(text);
   const periodCoverage = analyzeReportingPeriodCoverage(text, reportingPeriods);
@@ -265,6 +281,7 @@ export function analyzeFinancialArithmetic(text: string): DeterministicFinancial
   if (taxAlreadyIncluded) {
     contextWarnings.push('Invoice total was not checked because tax may already be included in the subtotal.');
   }
+  contextWarnings.push(...lineItemAnalysis.contextWarnings);
   contextWarnings.push(...taxTreatment.warnings);
   const hasMismatch = calculations.some((calculation) =>
     calculation.status === 'mismatch' || calculation.status === 'currency_mismatch');
@@ -281,6 +298,191 @@ export function analyzeFinancialArithmetic(text: string): DeterministicFinancial
     periodCoverage,
     contextWarnings,
   };
+}
+
+
+const quantityLabelPattern = /\b(?:quantity|qty)\b\s*(?::|=|is)?\s*([0-9][\d,]*(?:\.\d+)?)/gi;
+const unitPriceLabelPattern =
+  /\b(?:unit\s*(?:price|rate)|price\s+per\s+unit|rate\s+per\s+unit)\b\s*(?::|=|is)?\s*(INR|Rs\.?|rupees|₹|USD|US\$|EUR|€|GBP|£|JPY|¥|\$)?\s*([0-9][\d,]*(?:\.\d{1,2})?)/gi;
+const lineAmountLabelPattern =
+  /\b(?:line\s*(?:total|amount)|extended\s+(?:amount|price)|item\s+total)\b\s*(?::|=|is)?\s*(INR|Rs\.?|rupees|₹|USD|US\$|EUR|€|GBP|£|JPY|¥|\$)?\s*([0-9][\d,]*(?:\.\d{1,2})?)/gi;
+
+function uniqueLabelledMatch(
+  text: string,
+  sourcePattern: RegExp,
+): RegExpMatchArray | null {
+  const pattern = new RegExp(sourcePattern.source, 'gi');
+  const matches = [...text.matchAll(pattern)];
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function parseLineItemBlocks(text: string): string[] {
+  const normalized = text.replace(/\r\n?/g, '\n');
+  const headerPattern = /^\s*(?:line\s*item|item)\s*(?:#|no\.?\s*)?\d+\s*[:.)-]?\s*/gim;
+  const headers = [...normalized.matchAll(headerPattern)];
+  if (headers.length > 0) {
+    return headers.flatMap((header, index) => {
+      const start = header.index ?? 0;
+      const end = headers[index + 1]?.index ?? normalized.length;
+      const block = normalized.slice(start, end).trim();
+      return block ? [block] : [];
+    });
+  }
+
+  const paragraphs = normalized.split(/\n\s*\n+/).map((item) => item.trim()).filter(Boolean);
+  const hasQuantity = (value: string) => {
+    quantityLabelPattern.lastIndex = 0;
+    return quantityLabelPattern.test(value);
+  };
+  const hasUnitPrice = (value: string) => {
+    unitPriceLabelPattern.lastIndex = 0;
+    return unitPriceLabelPattern.test(value);
+  };
+  const completeParagraphs = paragraphs.filter((item) => hasQuantity(item) && hasUnitPrice(item));
+  const itemLikeParagraphs = paragraphs.filter((item) => hasQuantity(item) || hasUnitPrice(item));
+  if (completeParagraphs.length > 1 && completeParagraphs.length === itemLikeParagraphs.length) {
+    return completeParagraphs;
+  }
+
+  quantityLabelPattern.lastIndex = 0;
+  unitPriceLabelPattern.lastIndex = 0;
+  const quantityMatches = [...normalized.matchAll(quantityLabelPattern)];
+  const unitPriceMatches = [...normalized.matchAll(unitPriceLabelPattern)];
+  return quantityMatches.length === 1 && unitPriceMatches.length === 1 ? [normalized] : [];
+}
+
+function parseInvoiceLineItem(block: string, index: number): ParsedInvoiceLineItem | null {
+  const quantityMatch = uniqueLabelledMatch(block, quantityLabelPattern);
+  const unitPriceMatch = uniqueLabelledMatch(block, unitPriceLabelPattern);
+  if (!quantityMatch || !unitPriceMatch) return null;
+
+  const quantity = Number(quantityMatch[1].replaceAll(',', ''));
+  const unitPriceAmount = Number(unitPriceMatch[2].replaceAll(',', ''));
+  if (!Number.isFinite(quantity) || quantity <= 0 ||
+    !Number.isFinite(unitPriceAmount) || unitPriceAmount < 0) {
+    return null;
+  }
+
+  const lineAmountMatch = uniqueLabelledMatch(block, lineAmountLabelPattern);
+  const reportedAmount = lineAmountMatch
+    ? {
+        key: 'subtotal' as const,
+        label: 'reported line amount',
+        amount: Number(lineAmountMatch[2].replaceAll(',', '')),
+        currency: normalizeCurrency(lineAmountMatch[1]),
+      }
+    : null;
+  if (reportedAmount && (!Number.isFinite(reportedAmount.amount) || reportedAmount.amount < 0)) {
+    return null;
+  }
+
+  const descriptionMatch =
+    /(?:^|\n)\s*(?:description|service|product)\s*[:=]\s*([^\n|;]+)/i.exec(block);
+  const headerDescriptionMatch =
+    /^[ \t]*(?:line\s*item|item)[ \t]*(?:#|no\.?[ \t]*)?\d+[ \t]*[:.)-]?[ \t]*([^\n]+)/i.exec(block);
+  const description = (descriptionMatch?.[1] ?? headerDescriptionMatch?.[1] ?? '').trim() || null;
+
+  return {
+    index,
+    description,
+    quantity,
+    unitPrice: {
+      key: 'subtotal',
+      label: 'unit price',
+      amount: unitPriceAmount,
+      currency: normalizeCurrency(unitPriceMatch[1]),
+    },
+    reportedAmount,
+  };
+}
+
+function analyzeInvoiceLineItems(
+  text: string,
+  reportedSubtotal: ParsedAmount | undefined,
+): InvoiceLineItemAnalysis {
+  const blocks = parseLineItemBlocks(text);
+  const calculations: FinancialArithmeticCheck[] = [];
+  const contextWarnings: string[] = [];
+  if (blocks.length === 0) {
+    quantityLabelPattern.lastIndex = 0;
+    unitPriceLabelPattern.lastIndex = 0;
+    const quantities = [...text.matchAll(quantityLabelPattern)];
+    const rates = [...text.matchAll(unitPriceLabelPattern)];
+    if (quantities.length > 1 || rates.length > 1) {
+      contextWarnings.push(
+        'Multiple quantity/unit-price pairs were detected without unambiguous line-item boundaries. No line items were cross-paired and no line-item subtotal was calculated.',
+      );
+    }
+    return { calculations, contextWarnings };
+  }
+
+  const items: ParsedInvoiceLineItem[] = [];
+  let incompleteItem = false;
+  for (const [index, block] of blocks.entries()) {
+    quantityLabelPattern.lastIndex = 0;
+    unitPriceLabelPattern.lastIndex = 0;
+    const hasQuantity = quantityLabelPattern.test(block);
+    quantityLabelPattern.lastIndex = 0;
+    const hasUnitPrice = unitPriceLabelPattern.test(block);
+    unitPriceLabelPattern.lastIndex = 0;
+    if (!hasQuantity && !hasUnitPrice) continue;
+
+    const item = parseInvoiceLineItem(block, index + 1);
+    if (!item) {
+      incompleteItem = true;
+      contextWarnings.push(
+        'Line item ' + (index + 1) +
+        ' was not recalculated because it does not contain one unambiguous positive quantity and source-stated unit price.',
+      );
+      continue;
+    }
+    items.push(item);
+    const expectedAmount = roundMoney(item.quantity * item.unitPrice.amount);
+    const description = item.description ? ' (' + item.description.slice(0, 100) + ')' : '';
+    if (item.reportedAmount) {
+      calculations.push(compareAmounts({
+        id: 'line-item-' + item.index,
+        label: 'Line item ' + item.index + description,
+        formula: 'quantity (' + formatAmount(item.quantity) + ') × unit price',
+        operands: [item.unitPrice],
+        expectedAmount,
+        reported: item.reportedAmount,
+      }));
+    } else {
+      const currency = item.unitPrice.currency ? item.unitPrice.currency + ' ' : '';
+      contextWarnings.push(
+        'Line item ' + item.index + description + ': quantity ' + formatAmount(item.quantity) +
+        ' × source-stated unit price ' + currency + formatAmount(item.unitPrice.amount) +
+        ' = ' + currency + formatAmount(expectedAmount) +
+        '. This is a derived amount; no separately reported line amount was available for comparison.',
+      );
+    }
+  }
+
+  if (items.length > 0 && reportedSubtotal && !incompleteItem) {
+    const formula = items
+      .map((item) =>
+        'quantity (' + formatAmount(item.quantity) + ') × unit price (' +
+        formatAmount(item.unitPrice.amount) + ')')
+      .join(' + ');
+    calculations.push(compareAmounts({
+      id: 'line-items-subtotal',
+      label: 'Invoice line-item subtotal',
+      formula: 'sum of ' + formula,
+      operands: items.map((item) => item.unitPrice),
+      expectedAmount: items.reduce(
+        (sum, item) => sum + item.quantity * item.unitPrice.amount,
+        0,
+      ),
+      reported: reportedSubtotal,
+    }));
+  } else if (incompleteItem && reportedSubtotal) {
+    contextWarnings.push(
+      'The line-item subtotal was not reconciled because one or more detected line-item blocks were incomplete. Obtain each source-stated quantity and unit price before comparing the subtotal.',
+    );
+  }
+
+  return { calculations, contextWarnings };
 }
 
 function extractTaxRate(text: string): number | null {

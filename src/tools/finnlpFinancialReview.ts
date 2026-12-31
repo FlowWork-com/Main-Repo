@@ -527,6 +527,7 @@ export function applyDeterministicFinancialChecks(
   const rateGuardedOutput = applyExplicitMissingUnitRateSafeguard(originalOutput, sourceText);
   const deterministicChecks = analyzeFinancialArithmetic(
     [input.claim, input.draftAnswer ?? ''].join('\n'),
+    input.claim,
   );
   const output = applyDeterministicTaxTreatmentSafeguard(rateGuardedOutput, deterministicChecks.taxTreatment);
   if (deterministicChecks.calculations.length === 0 && deterministicChecks.contextWarnings.length === 0) {

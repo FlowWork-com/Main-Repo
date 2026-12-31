@@ -318,6 +318,141 @@ describe('deterministic FinNLP financial arithmetic', () => {
     expect(extraCharges.contextWarnings.join(' ')).toContain('additional charges');
   });
 
+  it('validates a source-stated invoice line amount against quantity times unit price', () => {
+    const result = analyzeFinancialArithmetic([
+      'Invoice number: TEST-LINE-01',
+      'Line item 1',
+      'Description: Administrative services',
+      'Quantity: 2',
+      'Unit price: INR 5,000.00',
+      'Line total: INR 10,000.00',
+      'Subtotal: INR 10,000.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.status).toBe('no_mismatch_detected');
+    expect(result.calculations).toMatchObject([
+      {
+        id: 'line-item-1',
+        status: 'consistent',
+        expectedAmount: 10_000,
+        reportedAmount: 10_000,
+      },
+      {
+        id: 'line-items-subtotal',
+        status: 'consistent',
+        expectedAmount: 10_000,
+        reportedAmount: 10_000,
+      },
+    ]);
+    expect(result.calculations[0].formula).toContain('quantity (2) × unit price');
+  });
+
+  it('flags a line amount that does not equal quantity times unit price', () => {
+    const result = analyzeFinancialArithmetic([
+      'Invoice number: TEST-LINE-02',
+      'Line item 1',
+      'Description: Administrative services',
+      'Quantity: 2',
+      'Unit price: INR 5,000.00',
+      'Line total: INR 9,000.00',
+      'Subtotal: INR 9,000.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.status).toBe('mismatch_detected');
+    expect(result.calculations).toMatchObject([
+      {
+        id: 'line-item-1',
+        status: 'mismatch',
+        expectedAmount: 10_000,
+        reportedAmount: 9_000,
+        difference: -1_000,
+      },
+      {
+        id: 'line-items-subtotal',
+        status: 'mismatch',
+        expectedAmount: 10_000,
+        reportedAmount: 9_000,
+      },
+    ]);
+    expect(result.calculations[0].message).toContain('1,000 understated');
+  });
+
+  it('reconciles multiple explicitly bounded line items to the invoice subtotal', () => {
+    const result = analyzeFinancialArithmetic([
+      'Invoice number: TEST-LINE-03',
+      'Line item 1: Administrative services',
+      'Quantity: 2',
+      'Unit price: INR 5,000.00',
+      'Line total: INR 10,000.00',
+      'Line item 2: Support services',
+      'Quantity: 1',
+      'Unit price: INR 2,500.00',
+      'Line total: INR 2,500.00',
+      'Subtotal: INR 12,500.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.status).toBe('no_mismatch_detected');
+    expect(result.calculations.map((item) => item.id)).toEqual([
+      'line-item-1',
+      'line-item-2',
+      'line-items-subtotal',
+    ]);
+    expect(result.calculations).toMatchObject([
+      { status: 'consistent', expectedAmount: 10_000, reportedAmount: 10_000 },
+      { status: 'consistent', expectedAmount: 2_500, reportedAmount: 2_500 },
+      { status: 'consistent', expectedAmount: 12_500, reportedAmount: 12_500 },
+    ]);
+  });
+
+  it('calculates a derived line amount without presenting it as a source-reported amount', () => {
+    const result = analyzeFinancialArithmetic([
+      'Line item 1',
+      'Description: Administrative services',
+      'Quantity: 2',
+      'Unit price: INR 5,000.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.status).toBe('not_assessed');
+    expect(result.calculations).toEqual([]);
+    expect(result.contextWarnings.join(' ')).toContain(
+      'quantity 2 × source-stated unit price INR 5,000 = INR 10,000',
+    );
+    expect(result.contextWarnings.join(' ')).toContain(
+      'no separately reported line amount was available for comparison',
+    );
+  });
+
+  it('does not reverse-calculate or invent a missing source-stated unit price', () => {
+    const result = analyzeFinancialArithmetic([
+      'Line item 1',
+      'Description: Administrative services',
+      'Quantity: 2',
+      'Line total: INR 10,000.00',
+      'Subtotal: INR 10,000.00',
+    ].join(String.fromCharCode(10)));
+
+    expect(result.calculations).toEqual([]);
+    expect(result.contextWarnings.join(' ')).toContain(
+      'does not contain one unambiguous positive quantity and source-stated unit price',
+    );
+    expect(result.contextWarnings.join(' ')).toContain(
+      'line-item subtotal was not reconciled',
+    );
+  });
+
+  it('does not cross-pair multiple quantities and unit prices without clear item boundaries', () => {
+    const result = analyzeFinancialArithmetic([
+      'Quantity: 2; Unit price: INR 5,000.00',
+      'Quantity: 1; Unit price: INR 2,500.00',
+      'Subtotal: INR 12,500.00',
+    ].join(' '));
+
+    expect(result.calculations).toEqual([]);
+    expect(result.contextWarnings.join(' ')).toContain(
+      'without unambiguous line-item boundaries',
+    );
+  });
+
   it('does not invent a calculation when required labelled operands are absent', () => {
     const result = analyzeFinancialArithmetic('The company reported good profitability and improved margins.');
 

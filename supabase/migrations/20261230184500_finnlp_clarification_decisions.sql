@@ -186,7 +186,7 @@ create or replace function public.enforce_workflow_plan_clarifications_before_ac
 returns trigger
 language plpgsql
 set search_path = pg_catalog, public, pg_temp
-as $
+as $$
 begin
   if new.decision = 'accepted'
     and old.decision is distinct from 'accepted'
@@ -202,7 +202,7 @@ begin
   end if;
   return new;
 end;
-$;
+$$;
 
 create trigger workflow_plans_require_applied_clarifications
 before update of decision on public.workflow_plans

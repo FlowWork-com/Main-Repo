@@ -4,6 +4,7 @@ import {
   createFinnlpFinancialReviewTool,
   isFinnlpFinancialReviewInput,
   type FinnlpFinancialReviewInput,
+  type FinnlpFinancialReviewOutput,
 } from './finnlpFinancialReview';
 import { FinnlpNewsProviderError } from './finnlpCompanyNews';
 
@@ -326,4 +327,86 @@ describe('FinNLP core financial agent', () => {
       error: { code: 'EXECUTOR_UNAVAILABLE' },
     });
   });
+
+  it('keeps generic pending status ambiguous and does not let a planner draft turn it into payment evidence', async () => {
+    const reviewer = {
+      reviewFinancialClaim: vi.fn(async () => ({
+        ...reviewResult([]),
+        assessmentSummary: 'The invoice is paid.',
+        findings: [{
+          statement: 'The invoice has been paid.',
+          assessment: 'supports_claim',
+          explanation: 'The draft describes it as paid.',
+          sourceIds: [],
+        }],
+      })),
+    };
+    const tool = createFinnlpFinancialReviewTool(undefined, reviewer);
+    const result = await tool.execute(context, {
+      claim: [
+        'Invoice number: INV-204',
+        'Status: pending',
+        'Invoice total: INR 1,180.00',
+      ].join(String.fromCharCode(10)),
+      draftAnswer: 'The invoice is paid and settled.',
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      const output = result.output as unknown as FinnlpFinancialReviewOutput;
+      expect(output.reviewStatus).toBe('insufficient_evidence');
+      expect(output.deterministicChecks?.paymentAssessment).toMatchObject({
+        status: 'ambiguous',
+        reportedStatus: null,
+      });
+      expect(output.ambiguities.some((item) =>
+        item.term === 'Payment status' &&
+        item.clarificationQuestion.includes('payment, approval, or invoice processing'))).toBe(true);
+      expect(output.findings.some((item) =>
+        item.basis === 'payment_status_context' &&
+        item.assessment === 'not_verifiable')).toBe(true);
+      expect(output.handoffMessage).toContain(
+        'a payment status label is not independent proof of cleared funds',
+      );
+      expect(output.handoffMessage).not.toContain(
+        'payment status was confirmed as paid',
+      );
+    }
+  });
+
+
+  it('rejects a payment conclusion introduced only by the planner draft', async () => {
+    const reviewer = {
+      reviewFinancialClaim: vi.fn(async () => ({
+        ...reviewResult([]),
+        decodedMeaning: 'The invoice has been fully paid.',
+        assessmentSummary: 'The invoice is paid and settled.',
+        handoffMessage: 'The payment has cleared. Mark the invoice paid.',
+      })),
+    };
+    const tool = createFinnlpFinancialReviewTool(undefined, reviewer);
+    const result = await tool.execute(context, {
+      claim: 'Invoice total: INR 1,180.00.',
+      draftAnswer: 'The invoice has been paid.',
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      const output = result.output as unknown as FinnlpFinancialReviewOutput;
+      expect(output.reviewStatus).toBe('insufficient_evidence');
+      expect(output.deterministicChecks?.paymentAssessment.indicators).toContain(
+        'draft_payment_assertion_unsupported',
+      );
+      expect(output.findings.some((item) =>
+        item.basis === 'payment_status_context' &&
+        item.statement.includes('source claim contains no payment status'))).toBe(true);
+      expect(output.decodedMeaning).not.toContain('fully paid');
+      expect(output.assessmentSummary).not.toContain('invoice is paid and settled');
+      expect(output.handoffMessage).not.toContain('Mark the invoice paid');
+      expect(output.handoffMessage).toContain(
+        'planner-draft assertion is not independent proof of cleared funds',
+      );
+    }
+  });
+
 });

@@ -17,7 +17,16 @@ function clarificationAnswerConfirmsAmount(
   condition: PlanClarification['dependsOnAmount'],
 ): boolean {
   if (!answer || !condition) return false;
-  const amount = String(condition.amount).replace(/[.*+?^\${}()|[\]\\]/g, '\\function isClarificationActive(
+  const hasCurrency = condition.currency === 'INR'
+    ? /\\bINR\\b|₹/i.test(answer)
+    : new RegExp('\\\\b' + condition.currency + '\\\\b', 'i').test(answer);
+  if (!hasCurrency) return false;
+  const amount = String(condition.amount).replace('.', '\\\\.');
+  const normalizedAnswer = answer.replace(/,/g, '');
+  return new RegExp('(?:^|[^0-9.])' + amount + '(?:\\\\.0{1,2})?(?:$|[^0-9.])').test(normalizedAnswer);
+}
+
+function isClarificationActive(
   item: PlanClarification,
   clarifications: readonly PlanClarification[],
   visited = new Set<string>(),

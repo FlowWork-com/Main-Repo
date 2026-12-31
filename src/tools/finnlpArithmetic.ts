@@ -706,7 +706,7 @@ function analyzePaymentAssessment(
     if (reconciliation?.status === 'consistent') {
       indicators.push('payment_amounts_reconciled');
       warnings.push('Amount paid plus balance due matches the invoice total. This verifies arithmetic consistency only; it does not prove payment receipt, clearance, or correct allocation.');
-    } else if (reconciliation && reconciliation.status !== 'consistent') {
+    } else if (reconciliation) {
       conflictingClaims = true;
       warnings.push(reconciliation.message);
       questions.push('Which source-stated amount is incorrect: amount paid, balance due, or invoice total? Reconcile these values against the invoice and payment records.');

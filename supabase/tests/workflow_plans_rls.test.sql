@@ -1,6 +1,6 @@
 begin;
 
-select plan(25);
+select plan(33);
 
 insert into auth.users (
   id, instance_id, aud, role, email, encrypted_password,
@@ -390,6 +390,142 @@ select throws_ok(
   '22023',
   'Plan contains invalid financial-arithmetic input.',
   'the database rejects negative financial-arithmetic inputs'
+);
+
+
+
+select lives_ok(
+  $plan$ select pg_temp.create_signed_workflow_plan(
+    '63000000-0000-4000-8000-000000000001',
+    jsonb_set(
+      (select value from plan_test_payload),
+      '{clarifications}',
+      jsonb_build_array(
+        jsonb_build_object(
+          'id', 'finnlp-1',
+          'term', 'Grand Total',
+          'question', 'Confirm the printed Grand Total.',
+          'decision', 'pending',
+          'answer', null,
+          'applied', false,
+          'appliedAt', null
+        ),
+        jsonb_build_object(
+          'id', 'finnlp-2',
+          'term', 'Grand Total adjustment',
+          'question', 'Confirm the adjustment after INR 42,700 is confirmed.',
+          'dependsOn', 'finnlp-1',
+          'dependsOnAmount', jsonb_build_object('currency', 'INR', 'amount', 42700),
+          'decision', 'pending',
+          'answer', null,
+          'applied', false,
+          'appliedAt', null
+        )
+      )
+    )
+  ) $plan$,
+  'the database persists an amount-conditioned FinNLP clarification'
+);
+
+select lives_ok(
+  $$ select public.decide_workflow_plan_clarification(
+       (select id from public.workflow_plans
+        where task_id = '63000000-0000-4000-8000-000000000001'
+        order by version desc limit 1),
+       'finnlp-1',
+       'answered',
+       'Selectable PDF text reports Grand Total INR 42,700, while the rendered page shows INR 47,200.'
+     ) $$,
+  'the primary clarification records the reviewer response without treating competing source readings as resolved'
+);
+
+select throws_ok(
+  $$ select public.decide_workflow_plan_clarification(
+       (select id from public.workflow_plans
+        where task_id = '63000000-0000-4000-8000-000000000001'
+        order by version desc limit 1),
+       'finnlp-2',
+       'answered',
+       'The invoice includes an INR 4,500 discount.'
+     ) $$,
+  '22023',
+  'A conditional clarification is available only when its prerequisite confirms the required amount.',
+  'the database rejects an adjustment answer while the reviewer still cites both competing source readings'
+);
+
+select lives_ok(
+  $$ select public.apply_workflow_plan_clarifications(
+       (select id from public.workflow_plans
+        where task_id = '63000000-0000-4000-8000-000000000001'
+        order by version desc limit 1)
+     ) $$,
+  'the database applies the primary answer and skips the inactive amount-conditioned follow-up'
+);
+
+select is(
+  (select plan->'clarifications'->1->>'decision'
+   from public.workflow_plans
+   where task_id = '63000000-0000-4000-8000-000000000001'
+   order by version desc limit 1),
+  'ignored',
+  'an amount-conditioned follow-up is recorded as ignored when INR 42,700 was not confirmed'
+);
+
+select lives_ok(
+  $plan$ select pg_temp.create_signed_workflow_plan(
+    '63000000-0000-4000-8000-000000000001',
+    jsonb_set(
+      (select value from plan_test_payload),
+      '{clarifications}',
+      jsonb_build_array(
+        jsonb_build_object(
+          'id', 'finnlp-1',
+          'term', 'Grand Total',
+          'question', 'Confirm the printed Grand Total.',
+          'decision', 'pending',
+          'answer', null,
+          'applied', false,
+          'appliedAt', null
+        ),
+        jsonb_build_object(
+          'id', 'finnlp-2',
+          'term', 'Grand Total adjustment',
+          'question', 'Confirm the adjustment after INR 42,700 is confirmed.',
+          'dependsOn', 'finnlp-1',
+          'dependsOnAmount', jsonb_build_object('currency', 'INR', 'amount', 42700),
+          'decision', 'pending',
+          'answer', null,
+          'applied', false,
+          'appliedAt', null
+        )
+      )
+    )
+  ) $plan$,
+  'the database persists a second amount-conditioned FinNLP clarification'
+);
+
+select lives_ok(
+  $$ select public.decide_workflow_plan_clarification(
+       (select id from public.workflow_plans
+        where task_id = '63000000-0000-4000-8000-000000000001'
+        order by version desc limit 1),
+       'finnlp-1',
+       'answered',
+       'The original invoice confirms Grand Total INR 42,700.'
+     ) $$,
+  'the primary clarification stores INR 42,700 as the confirmed printed amount'
+);
+
+select lives_ok(
+  $$ select public.decide_workflow_plan_clarification(
+       (select id from public.workflow_plans
+        where task_id = '63000000-0000-4000-8000-000000000001'
+        order by version desc limit 1),
+       'finnlp-2',
+       'answered',
+       'The invoice includes an INR 4,500 discount.'
+     ) $$,
+  'the database allows an adjustment follow-up after the required INR 42,700 amount is confirmed'
 );
 
 select * from finish();

@@ -330,12 +330,21 @@ function createFinNlpClarifications(
   review: NonNullable<ReturnType<typeof normalizeFinnlpFinancialReview>>,
 ): readonly PlanClarification[] {
   const candidates = [
-    ...review.ambiguities.map((item) => ({ term: item.term, question: item.clarificationQuestion })),
-    ...review.questionsForMainAgent.map((question) => ({ term: 'Additional financial review', question })),
+    ...review.ambiguities.map((item) => ({
+      term: item.term,
+      question: item.clarificationQuestion,
+      context: item.interpretations.join(' '),
+    })),
+    ...review.questionsForMainAgent.map((question) => ({
+      term: 'Additional financial review',
+      question,
+      context: question,
+    })),
   ];
   const clarifications: PlanClarification[] = [];
   const seenQuestions = new Set<string>();
   const primaryByTopic = new Map<string, string>();
+  const primaryContextByTopic = new Map<string, string>();
   const followUpTopics = new Set<string>();
 
   for (const item of candidates) {
@@ -358,6 +367,12 @@ function createFinNlpClarifications(
         term: item.term.trim().slice(0, 120) || 'Financial review follow-up',
         question: question.slice(0, 600),
         dependsOn: prerequisiteId,
+        ...(topic === 'invoice-total'
+          ? (() => {
+              const condition = selectableTextGrandTotalAmount(primaryContextByTopic.get(topic) ?? '');
+              return condition ? { dependsOnAmount: condition } : {};
+            })()
+          : {}),
         decision: 'pending',
         answer: null,
         applied: false,
@@ -377,7 +392,10 @@ function createFinNlpClarifications(
         appliedAt: null,
       });
       seenQuestions.add(questionKey);
-      if (topic) primaryByTopic.set(topic, id);
+      if (topic) {
+        primaryByTopic.set(topic, id);
+        primaryContextByTopic.set(topic, `${item.term} ${item.question} ${item.context ?? ''}`);
+      }
     }
 
     if (clarifications.length >= 8) break;
@@ -406,6 +424,21 @@ function clarificationTopic(question: string): string | null {
 
 function isConditionalFinancialFollowUp(question: string): boolean {
   return /\b(?:discount|fee|adjustment|rounding|rebate|credit note|deduction|surcharge|write[- ]?off)\b/i.test(question);
+}
+
+function selectableTextGrandTotalAmount(
+  context: string,
+): { readonly currency: string; readonly amount: number } | undefined {
+  const label = /\b(?:selectable(?:[- ]+(?:pdf[- ]+)?text)?|text[- ]+verified(?:[- ]+extraction)?|pdf[- ]+text(?:[- ]+layer)?)\b/i.exec(context);
+  if (!label) return undefined;
+  const sourceText = context.slice(label.index, label.index + 180);
+  if (!/\bINR\b|₹/i.test(sourceText)) return undefined;
+  const match = /(?:INR|₹)\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*(?:INR|₹)/i.exec(sourceText);
+  const rawAmount = match?.[1] ?? match?.[2];
+  if (!rawAmount) return undefined;
+  const amount = Number(rawAmount.replace(/,/g, ''));
+  if (!Number.isFinite(amount) || amount <= 0) return undefined;
+  return { currency: 'INR', amount };
 }
 
 function withFinNlpClarifications(

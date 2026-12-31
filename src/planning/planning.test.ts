@@ -77,6 +77,7 @@ describe('planning contracts', () => {
           term: 'Grand Total adjustment',
           question: 'Confirm any discount or adjustment.',
           dependsOn: 'finnlp-1',
+          dependsOnAmount: { currency: 'INR', amount: 42700 },
           decision: 'pending',
           answer: null,
           applied: false,
@@ -86,6 +87,7 @@ describe('planning contracts', () => {
     });
 
     expect(normalized.clarifications?.[1].dependsOn).toBe('finnlp-1');
+    expect(normalized.clarifications?.[1].dependsOnAmount).toEqual({ currency: 'INR', amount: 42700 });
     expect(() => planFromModelResponse({
       ...base,
       clarifications: [
@@ -110,6 +112,34 @@ describe('planning contracts', () => {
         },
       ],
     })).toThrow(/dependency is invalid/i);
+  });
+
+  it('rejects amount conditions that are not attached to a valid prerequisite', () => {
+    const base = {
+      id: 'plan_amount_condition',
+      taskId: 'task_amount_condition',
+      goal: 'Review an invoice total.',
+      summary: 'Resolve the invoice total source conflict.',
+      steps: [],
+      dependencies: [],
+      createdAt: new Date().toISOString(),
+      version: 1,
+      validationStatus: 'valid',
+      limitations: [],
+    };
+    expect(() => planFromModelResponse({
+      ...base,
+      clarifications: [{
+        id: 'finnlp-1',
+        term: 'Grand Total',
+        question: 'Confirm the printed Grand Total.',
+        dependsOnAmount: { currency: 'INR', amount: 42700 },
+        decision: 'pending',
+        answer: null,
+        applied: false,
+        appliedAt: null,
+      }],
+    })).toThrow(/amount condition is invalid/i);
   });
 
   it('rejects malformed provider payloads', () => {

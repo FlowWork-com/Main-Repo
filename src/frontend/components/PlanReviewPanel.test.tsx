@@ -8,10 +8,15 @@ afterEach(cleanup);
 
 const taskId = '43000000-0000-4000-8000-000000000001';
 
-function savedPlan(decision: 'proposed' | 'accepted' | 'rejected' = 'proposed', includeClarifications = false, sequentialClarifications = false) {
+function savedPlan(
+  decision: 'proposed' | 'accepted' | 'rejected' = 'proposed',
+  includeClarifications = false,
+  sequentialClarifications = false,
+  conditionalAmount = false,
+) {
   const clarifications: PlanClarification[] = includeClarifications ? [
     { id: 'finnlp-1', term: 'GST rate', question: 'What GST rate is established by the source evidence?', decision: 'pending', answer: null, applied: false, appliedAt: null },
-    { id: 'finnlp-2', term: sequentialClarifications ? 'Grand Total adjustment' : 'Tax treatment', question: sequentialClarifications ? 'After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.' : 'Does source evidence establish an exemption or reverse-charge treatment?', ...(sequentialClarifications ? { dependsOn: 'finnlp-1' } : {}), decision: 'pending', answer: null, applied: false, appliedAt: null },
+    { id: 'finnlp-2', term: sequentialClarifications ? 'Grand Total adjustment' : 'Tax treatment', question: sequentialClarifications ? 'After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.' : 'Does source evidence establish an exemption or reverse-charge treatment?', ...(sequentialClarifications ? { dependsOn: 'finnlp-1' } : {}), ...(conditionalAmount ? { dependsOnAmount: { currency: 'INR', amount: 42700 } } : {}), decision: 'pending', answer: null, applied: false, appliedAt: null },
   ] : [];
   return {
     id: '53000000-0000-4000-8000-000000000001',
@@ -43,8 +48,15 @@ function savedPlan(decision: 'proposed' | 'accepted' | 'rejected' = 'proposed', 
   };
 }
 
-function createClient(initialDecision: 'proposed' | 'accepted' | 'rejected' = 'proposed', includeClarifications = false, sequentialClarifications = false) {
-  let record: ReturnType<typeof savedPlan> | null = savedPlan(initialDecision, includeClarifications, sequentialClarifications);
+function createClient(
+  initialDecision: 'proposed' | 'accepted' | 'rejected' = 'proposed',
+  includeClarifications = false,
+  sequentialClarifications = false,
+  conditionalAmount = false,
+) {
+  let record: ReturnType<typeof savedPlan> | null = savedPlan(
+    initialDecision, includeClarifications, sequentialClarifications, conditionalAmount,
+  );
   const runId = '54000000-0000-4000-8000-000000000001';
   let hasRun = false;
   const from = vi.fn((table: string) => {
@@ -96,7 +108,19 @@ function createClient(initialDecision: 'proposed' | 'accepted' | 'rejected' = 'p
             const prerequisite = item.dependsOn
               ? currentClarifications.find((candidate) => candidate.id === item.dependsOn)
               : undefined;
-            const skipped = prerequisite?.decision === 'ignored';
+            const answerMentionsBothSourceTypes = Boolean(prerequisite?.answer &&
+              /\b(?:selectable(?:[- ]+(?:pdf[- ]+)?text|[- ]+text layer)|pdf[- ]+text(?:[- ]+layer)?|text[- ]+(?:verified|verification|extraction|extracted|layer))\b/i.test(prerequisite.answer) &&
+              /\b(?:rendered[- ]+(?:page|invoice)(?:[- ]+image)?|visual(?:[- ]+(?:model|observation))?|page image|image[- ]+model|vision[- ]+model)\b/i.test(prerequisite.answer));
+            const conditionMatches = !item.dependsOnAmount ||
+              Boolean(
+                prerequisite?.answer &&
+                !answerMentionsBothSourceTypes &&
+                (item.dependsOnAmount.currency !== 'INR' ||
+                  prerequisite.answer.includes('INR') || prerequisite.answer.includes('₹')) &&
+                prerequisite.answer.replace(/,/g, '').includes(String(item.dependsOnAmount.amount)),
+              );
+            const skipped = prerequisite?.decision === 'ignored' ||
+              (prerequisite?.decision === 'answered' && !conditionMatches);
             return {
               ...item,
               ...(skipped ? { decision: 'ignored' as const, answer: null } : {}),
@@ -202,6 +226,65 @@ describe('PlanReviewPanel', () => {
 
     expect(await screen.findByText('After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.')).toBeInTheDocument();
     expect(screen.queryByText('Follow-up available after its prerequisite is answered.')).not.toBeInTheDocument();
+  });
+
+  it('activates the adjustment follow-up only when the answer confirms INR 42,700', async () => {
+    const { client } = createClient('proposed', true, true, true);
+    render(
+      <PlanReviewPanel client={client} canAccessWorkspace taskId={taskId} taskStatus="Planning" taskTitle="Task" />,
+    );
+
+    fireEvent.change(await screen.findByLabelText('Answer for GST rate'), {
+      target: { value: 'The original invoice confirms the printed Grand Total is INR 42,700.' },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save answer' })[0]);
+
+    expect(await screen.findByText(
+      'After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.',
+    )).toBeInTheDocument();
+  });
+
+  it('does not activate the adjustment follow-up when the answer confirms INR 47,200', async () => {
+    const { client } = createClient('proposed', true, true, true);
+    render(
+      <PlanReviewPanel client={client} canAccessWorkspace taskId={taskId} taskStatus="Planning" taskTitle="Task" />,
+    );
+
+    fireEvent.change(await screen.findByLabelText('Answer for GST rate'), {
+      target: { value: 'The original invoice confirms the printed Grand Total is INR 47,200.' },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save answer' })[0]);
+
+    expect(await screen.findByText(
+      'Follow-up not activated because the answer did not unambiguously confirm INR 42,700. The source conflict remains unresolved.',
+    )).toBeInTheDocument();
+    expect(screen.queryByText(
+      'After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.',
+    )).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply decisions' }));
+    expect(await screen.findByText('Clarification decisions have been saved to this plan. Ignored items remain unresolved.')).toBeInTheDocument();
+  });
+
+  it('does not activate the adjustment follow-up when the answer repeats both competing source readings', async () => {
+    const { client } = createClient('proposed', true, true, true);
+    render(
+      <PlanReviewPanel client={client} canAccessWorkspace taskId={taskId} taskStatus="Planning" taskTitle="Task" />,
+    );
+
+    fireEvent.change(await screen.findByLabelText('Answer for GST rate'), {
+      target: {
+        value: 'Selectable PDF text reports Grand Total INR 42,700, while the rendered page shows INR 47,200.',
+      },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save answer' })[0]);
+
+    expect(await screen.findByText(
+      'Follow-up not activated because the answer did not unambiguously confirm INR 42,700. The source conflict remains unresolved.',
+    )).toBeInTheDocument();
+    expect(screen.queryByText(
+      'After confirming the printed Grand Total, confirm whether a discount or adjustment explains the lower amount.',
+    )).not.toBeInTheDocument();
   });
 
   it('skips a dependent FinNLP follow-up when its prerequisite is ignored', async () => {

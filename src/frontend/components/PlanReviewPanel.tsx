@@ -12,6 +12,31 @@ interface PersistedPlan {
   readonly plan: WorkflowPlan;
 }
 
+function clarificationAnswerConfirmsAmount(
+  answer: string | null,
+  condition: PlanClarification['dependsOnAmount'],
+): boolean {
+  if (!answer || !condition) return false;
+  const mentionsTextRepresentation =
+    /\b(?:selectable(?:[- ]+(?:pdf[- ]+)?text|[- ]+text layer)|pdf[- ]+text(?:[- ]+layer)?|text[- ]+(?:verified|verification|extraction|extracted|layer))\b/i.test(answer);
+  const mentionsRenderedRepresentation =
+    /\b(?:rendered[- ]+(?:page|invoice)(?:[- ]+image)?|visual(?:[- ]+(?:model|observation))?|page image|image[- ]+model|vision[- ]+model)\b/i.test(answer);
+  if (mentionsTextRepresentation && mentionsRenderedRepresentation) return false;
+  const currency = condition.currency === 'INR' ? '(?:INR|₹)' : condition.currency;
+  const amountBeforeCurrency = new RegExp(
+    '(?:^|[^A-Za-z])' + currency + '\\s*:?[ ]*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)',
+    'gi',
+  );
+  const currencyBeforeAmount = new RegExp(
+    '(?:^|[^0-9.])([0-9][0-9,]*(?:\\.[0-9]{1,2})?)[ ]*' + currency + '(?:$|[^A-Za-z])',
+    'gi',
+  );
+  const matches = [
+    ...answer.matchAll(amountBeforeCurrency),
+    ...answer.matchAll(currencyBeforeAmount),
+  ];
+  return matches.some((match) => Number(match[1].replace(/,/g, '')) === condition.amount);
+}
 function isClarificationActive(
   item: PlanClarification,
   clarifications: readonly PlanClarification[],
@@ -21,6 +46,7 @@ function isClarificationActive(
   if (visited.has(item.id)) return false;
   const parent = clarifications.find((candidate) => candidate.id === item.dependsOn);
   if (!parent || parent.decision !== 'answered') return false;
+  if (item.dependsOnAmount && !clarificationAnswerConfirmsAmount(parent.answer, item.dependsOnAmount)) return false;
   const nextVisited = new Set(visited);
   nextVisited.add(item.id);
   return isClarificationActive(parent, clarifications, nextVisited);
@@ -31,9 +57,17 @@ function clarificationDependencyMessage(
   clarifications: readonly PlanClarification[],
 ): string {
   const parent = clarifications.find((candidate) => candidate.id === item.dependsOn);
-  return parent?.decision === 'ignored'
-    ? 'Follow-up skipped because its prerequisite was ignored. The original issue remains unresolved.'
-    : 'Follow-up available after its prerequisite is answered.';
+  if (parent?.decision === 'ignored') {
+    return 'Follow-up skipped because its prerequisite was ignored. The original issue remains unresolved.';
+  }
+  if (parent?.decision === 'answered' && item.dependsOnAmount &&
+    !clarificationAnswerConfirmsAmount(parent.answer, item.dependsOnAmount)) {
+    const expected = `${item.dependsOnAmount.currency} ${new Intl.NumberFormat('en-IN', {
+      maximumFractionDigits: 2,
+    }).format(item.dependsOnAmount.amount)}`;
+    return `Follow-up not activated because the answer did not unambiguously confirm ${expected}. The source conflict remains unresolved.`;
+  }
+  return 'Follow-up available after its prerequisite is answered.';
 }
 
 const registry = new ToolRegistry();

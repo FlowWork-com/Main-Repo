@@ -128,7 +128,7 @@ const amountPatterns: readonly {
   { key: 'tax', label: 'tax amount', pattern: /\b(?:(?:GST|VAT)(?:\s+(?:amount|value|total))?|tax(?:\s+amount)?)(?!\s+rate)\b/gi },
   { key: 'discount', label: 'discount', pattern: /\bdiscount\b/gi },
   { key: 'shipping', label: 'shipping or delivery', pattern: /\b(?:shipping|delivery\s+charge)\b/gi },
-  { key: 'amountPaid', label: 'amount paid', pattern: /\b(?:amount\s+paid|paid\s+amount|total\s+paid|amount\s+received|payments?\s+received|advance\s+paid)\b/gi },
+  { key: 'amountPaid', label: 'amount paid', pattern: /\b(?:amount[ \t]+paid|paid[ \t]+amount|total[ \t]+paid|amount[ \t]+received|payments?[ \t]+received|advance[ \t]+paid)\b/gi },
   { key: 'balanceDue', label: 'balance due', pattern: /\b(?:balance\s+due|outstanding\s+balance|amount\s+outstanding|remaining\s+balance|unpaid\s+balance)\b/gi },
   { key: 'invoiceTotal', label: 'invoice total', pattern: /\b(?:invoice\s+total|grand\s+total|total\s+amount|amount\s+due|total\s+due)\b/gi },
 ];

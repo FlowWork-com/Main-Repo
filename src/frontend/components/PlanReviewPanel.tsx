@@ -17,15 +17,19 @@ function clarificationAnswerConfirmsAmount(
   condition: PlanClarification['dependsOnAmount'],
 ): boolean {
   if (!answer || !condition) return false;
-  const hasCurrency = condition.currency === 'INR'
-    ? /\bINR\b|₹/i.test(answer)
-    : new RegExp('\\b' + condition.currency + '\\b', 'i').test(answer);
-  if (!hasCurrency) return false;
-  const amount = String(condition.amount).replace('.', '\\.');
-  const normalizedAnswer = answer.replace(/,/g, '');
-  return new RegExp('(?:^|[^0-9.])' + amount + '(?:\\.0{1,2})?(?:$|[^0-9.])').test(normalizedAnswer);
+  const currency = condition.currency === 'INR' ? '(?:INR|₹)' : condition.currency;
+  const amount = String(condition.amount).replace(/[.]/g, '\\.');
+  const normalizedAnswer = answer.replace(/,/g, '').replace(/([0-9])\.(?=\\s|$)/g, (_match, digit: string) => digit);
+  const amountBeforeCurrency = new RegExp(
+    '(?:^|[^A-Za-z])' + currency + '\\\\s*' + amount + '(?:\\\\.0{1,2})?(?:$|[^0-9.])',
+    'i',
+  );
+  const currencyBeforeAmount = new RegExp(
+    '(?:^|[^0-9.])' + amount + '(?:\\\\.0{1,2})?\\\\s*' + currency + '(?:$|[^A-Za-z])',
+    'i',
+  );
+  return amountBeforeCurrency.test(normalizedAnswer) || currencyBeforeAmount.test(normalizedAnswer);
 }
-
 function isClarificationActive(
   item: PlanClarification,
   clarifications: readonly PlanClarification[],

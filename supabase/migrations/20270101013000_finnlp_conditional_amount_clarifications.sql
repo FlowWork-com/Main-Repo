@@ -11,8 +11,9 @@ set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   v_currency text;
-  v_amount text;
+  v_currency_pattern text;
   v_normalized_answer text;
+  v_expected_amount numeric;
 begin
   if p_condition is null then
     return true;
@@ -25,21 +26,26 @@ begin
   end if;
 
   v_currency := p_condition->>'currency';
-  v_amount := regexp_replace(p_condition->>'amount', '(\.0+)$', '');
-  v_normalized_answer := regexp_replace(coalesce(p_answer, ''), '[,[:space:]]', '', 'g');
+  v_currency_pattern := case when v_currency = 'INR' then '(?:INR|₹)' else v_currency end;
+  v_expected_amount := (p_condition->>'amount')::numeric;
+  v_normalized_answer := regexp_replace(coalesce(p_answer, ''), ',', '', 'g');
 
-  if v_currency = 'INR' then
-    if v_normalized_answer !~ '(^|[^A-Za-z])INR([^A-Za-z]|$)|₹' then
-      return false;
-    end if;
-  elsif v_normalized_answer !~ ('(^|[^A-Za-z])' || v_currency || '([^A-Za-z]|$)') then
-    return false;
-  end if;
-
-  return v_normalized_answer ~ (
-    '(^|[^0-9.])' ||
-    replace(v_amount, '.', '[.]') ||
-    '([.]0{1,2})?([^0-9.]|$)'
+  return exists (
+    select 1
+    from regexp_matches(
+      v_normalized_answer,
+      '(^|[^A-Za-z])' || v_currency_pattern || '[[:space:]]*([0-9]+(?:[.][0-9]{1,2})?)',
+      'g'
+    ) as matches(captures)
+    where matches.captures[2]::numeric = v_expected_amount
+    union all
+    select 1
+    from regexp_matches(
+      v_normalized_answer,
+      '(^|[^0-9.])([0-9]+(?:[.][0-9]{1,2})?)[[:space:]]*' || v_currency_pattern || '([^A-Za-z]|$)',
+      'g'
+    ) as matches(captures)
+    where matches.captures[2]::numeric = v_expected_amount
   );
 end;
 $$;

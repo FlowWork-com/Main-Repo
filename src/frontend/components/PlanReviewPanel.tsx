@@ -18,14 +18,14 @@ function clarificationAnswerConfirmsAmount(
 ): boolean {
   if (!answer || !condition) return false;
   const currency = condition.currency === 'INR' ? '(?:INR|₹)' : condition.currency;
-  const amount = String(condition.amount).replace(/[.]/g, '\\.');
-  const normalizedAnswer = answer.replace(/,/g, '').replace(/([0-9])\.(?=\\s|$)/g, (_match, digit: string) => digit);
+  const amount = String(condition.amount).replace(/[.]/g, '\\ .'.replace(' ', ''));
+  const normalizedAnswer = answer.replace(/,/g, '').replace(/([0-9])\.(?= |$)/g, (_match, digit: string) => digit);
   const amountBeforeCurrency = new RegExp(
-    '(?:^|[^A-Za-z])' + currency + '\\\\s*' + amount + '(?:\\\\.0{1,2})?(?:$|[^0-9.])',
+    '(?:^|[^A-Za-z])' + currency + ' *:? *' + amount + '(?:\\.0{1,2})?(?:$|[^0-9.])',
     'i',
   );
   const currencyBeforeAmount = new RegExp(
-    '(?:^|[^0-9.])' + amount + '(?:\\\\.0{1,2})?\\\\s*' + currency + '(?:$|[^A-Za-z])',
+    '(?:^|[^0-9.])' + amount + '(?:\\.0{1,2})? *' + currency + '(?:$|[^A-Za-z])',
     'i',
   );
   return amountBeforeCurrency.test(normalizedAnswer) || currencyBeforeAmount.test(normalizedAnswer);

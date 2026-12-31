@@ -35,23 +35,6 @@ function isClarificationActive(
   if (visited.has(item.id)) return false;
   const parent = clarifications.find((candidate) => candidate.id === item.dependsOn);
   if (!parent || parent.decision !== 'answered') return false;
-  const nextVisited = new Set(visited);
-  nextVisited.add(item.id);
-  return isClarificationActive(parent, clarifications, nextVisited);
-}');
-  const normalizedAnswer = answer.replace(/,/g, '').replace(/\.(?!\d)/g, ' ');
-  return new RegExp(`(?:^|[^0-9.])${amount}(?:\\.0{1,2})?(?:$|[^0-9.])`).test(normalizedAnswer);
-}
-
-function isClarificationActive(
-  item: PlanClarification,
-  clarifications: readonly PlanClarification[],
-  visited = new Set<string>(),
-): boolean {
-  if (!item.dependsOn) return true;
-  if (visited.has(item.id)) return false;
-  const parent = clarifications.find((candidate) => candidate.id === item.dependsOn);
-  if (!parent || parent.decision !== 'answered') return false;
   if (item.dependsOnAmount && !clarificationAnswerConfirmsAmount(parent.answer, item.dependsOnAmount)) return false;
   const nextVisited = new Set(visited);
   nextVisited.add(item.id);

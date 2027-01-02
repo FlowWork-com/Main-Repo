@@ -12,6 +12,8 @@ import {
 
 const runId = '54000000-0000-4000-8000-000000000001';
 const userId = '41000000-0000-4000-8000-000000000001';
+const otherUserId = '41000000-0000-4000-8000-000000000002';
+const otherRunId = '54000000-0000-4000-8000-000000000002';
 
 function createHarness(authorized = true, processError?: Error) {
   const scheduled: (() => Promise<void>)[] = [];
@@ -23,9 +25,12 @@ function createHarness(authorized = true, processError?: Error) {
     workerSecret: 'worker-only-secret-with-at-least-32-chars',
     authenticate: async (token: string) => token === 'valid-user-token'
       ? { userId, context: { token } }
+      : token === 'valid-other-user-token'
+      ? { userId: otherUserId, context: { token } }
       : null,
     authorizeRun: async (actorId: string, requestedRunId: string) =>
-      authorized && actorId === userId && requestedRunId === runId,
+      authorized && ((actorId === userId && requestedRunId === runId) ||
+        (actorId === otherUserId && requestedRunId === otherRunId)),
     scheduleBackground: (task: () => Promise<void>) => { scheduled.push(task); },
     dispatchWorker: async (requestedRunId: string) => { dispatched.push(requestedRunId); },
     processRun: async (requestedRunId: string) => {
@@ -165,4 +170,39 @@ Deno.test('worker failure logs use fixed codes and never expose credentials', as
   if (loggedFailures.some((entry) => entry.includes(workerSecret) || entry.includes(serviceRoleKey))) {
     throw new Error('A credential was exposed to the failure logger.');
   }
+});
+
+
+Deno.test('two authenticated accounts cannot dispatch each other user\'s queued run', async () => {
+  const { handler, scheduled, dispatched } = createHarness();
+
+  const userADispatchesUserB = await handler(post({ planRunId: otherRunId }, {
+    authorization: 'Bearer valid-user-token',
+  }));
+  const userBDispatchesUserA = await handler(post({ planRunId: runId }, {
+    authorization: 'Bearer valid-other-user-token',
+  }));
+  assertEquals(userADispatchesUserB.status, 403);
+  assertEquals(userBDispatchesUserA.status, 403);
+  assertEquals(scheduled.length, 0);
+
+  const userBDispatchesOwnRun = await handler(post({ planRunId: otherRunId }, {
+    authorization: 'Bearer valid-other-user-token',
+  }));
+  assertEquals(userBDispatchesOwnRun.status, 202);
+  assertEquals(scheduled.length, 1);
+  await scheduled[0]();
+  assertEquals(dispatched, [otherRunId]);
+});
+
+Deno.test('missing authentication and forged worker headers are rejected', async () => {
+  const { handler, scheduled } = createHarness();
+  const missing = await handler(post({ planRunId: runId }));
+  const forged = await handler(post({ planRunId: runId }, {
+    authorization: 'Bearer valid-user-token',
+    'x-flowwork-worker-key': 'attacker-controlled-value',
+  }));
+  assertEquals(missing.status, 401);
+  assertEquals(forged.status, 401);
+  assertEquals(scheduled.length, 0);
 });

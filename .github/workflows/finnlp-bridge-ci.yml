@@ -40,6 +40,9 @@ jobs:
       - name: Install bridge dependencies
         run: python -m pip install -r src/finnlp_core/requirements.txt
 
+      - name: Check installed Python dependency consistency
+        run: python -m pip check
+
       - name: Test bridge contract
         run: python -m unittest discover -s src/finnlp_core -p "test_*.py" -v
 

@@ -32,6 +32,53 @@ jobs:
         with:
           deno-version: v2.9.6
 
+      # Temporary, branch-scoped lockfile refresh. Remove this block after the
+      # generated locks are committed; normal CI remains npm ci + frozen Deno checks.
+      - name: Regenerate and verify remediation lockfiles
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'security/dependency-remediation-2027-01-02'
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          deno install
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          const packageLock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+          const expected = {
+            "node_modules/vite": "8.3.8",
+            "node_modules/cross-spawn": "7.1.1",
+            "node_modules/minimatch": "11.0.33",
+          };
+          for (const [path, version] of Object.entries(expected)) {
+            assert.equal(packageLock.packages?.[path]?.version, version, `${path} did not resolve to ${version}`);
+            console.log(`[security-lock] ${path}=${version}`);
+          }
+          const denoLock = JSON.parse(readFileSync("deno.lock", "utf8"));
+          for (const [name, version] of [
+            ["vite", "8.3.8"],
+            ["cross-spawn", "7.1.1"],
+            ["minimatch", "11.0.33"],
+          ]) {
+            const matches = Object.keys(denoLock.npm ?? {}).filter((key) => {
+              const normalized = key.toLowerCase();
+              return normalized.startsWith(`${name}@`) || normalized.includes(`/${name}@`);
+            });
+            assert(matches.some((key) => key.startsWith(`${name}@${version}`) || key.includes(`/${name}@${version}`)),
+              `deno.lock does not contain ${name}@${version}`);
+            console.log(`[security-lock] deno.lock includes ${name}@${version}`);
+          }
+          NODE
+
+      - name: Upload regenerated remediation lockfiles
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'security/dependency-remediation-2027-01-02'
+        uses: actions/upload-artifact@v4
+        with:
+          name: remediation-lockfiles
+          path: |
+            package-lock.json
+            deno.lock
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Install dependencies
         run: npm ci
 
@@ -211,6 +258,18 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      # Keep the container's npm ci input in sync while the lockfile artifact is
+      # being generated for this one remediation PR.
+      - name: Set up Node.js for remediation lock resolution
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'security/dependency-remediation-2027-01-02'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Regenerate npm lock for remediation container build
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'security/dependency-remediation-2027-01-02'
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

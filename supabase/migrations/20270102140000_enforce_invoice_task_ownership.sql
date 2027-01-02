@@ -81,7 +81,7 @@ returns uuid
 language plpgsql
 security definer
 set search_path = pg_catalog, public, storage, pg_temp
-as $
+as $$
 declare
   v_user_id uuid := auth.uid();
   v_task public.tasks%rowtype;
@@ -2195,7 +2195,7 @@ commit;
 
   return v_file_id;
 end;
-$;
+$$;
 
 create or replace function public.record_invoice_extraction_feedback(
   p_task_id uuid,

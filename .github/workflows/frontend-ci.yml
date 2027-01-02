@@ -269,6 +269,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          branch="security/dependency-remediation-2027-01-02"
+          cp package-lock.json "$RUNNER_TEMP/remediation-package-lock.json"
+          cp deno.lock "$RUNNER_TEMP/remediation-deno.lock"
+          # pull_request checks out refs/pull/<n>/merge by default. Rebase the
+          # generated artifacts onto the actual PR head before pushing the commit.
+          git fetch origin "refs/heads/$branch"
+          git checkout --force -B "$branch" FETCH_HEAD
+          cp "$RUNNER_TEMP/remediation-package-lock.json" package-lock.json
+          cp "$RUNNER_TEMP/remediation-deno.lock" deno.lock
           git add package-lock.json deno.lock
           if git diff --cached --quiet; then
             echo "Generated lockfiles already match the branch."
@@ -278,7 +287,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore: regenerate dependency security lockfiles"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -c http.extraheader="AUTHORIZATION: basic $auth" push origin "HEAD:refs/heads/security/dependency-remediation-2027-01-02"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" push origin "HEAD:refs/heads/$branch"
 
   container:
     runs-on: ubuntu-latest

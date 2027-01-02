@@ -15,11 +15,15 @@ permissions:
 
 jobs:
   validate:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -255,6 +259,26 @@ jobs:
 
       - name: Test concurrent plan-run claims and ambiguous recovery
         run: node scripts/test-plan-run-worker-concurrency.mjs
+
+      # Commit only package-manager-generated lockfiles for this specific same-repo PR.
+      # Credentials are introduced only in this final step, after all dependency scripts/tests.
+      - name: Commit regenerated remediation lockfiles
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'security/dependency-remediation-2027-01-02'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add package-lock.json deno.lock
+          if git diff --cached --quiet; then
+            echo "Generated lockfiles already match the branch."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: regenerate dependency security lockfiles"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" push origin "HEAD:refs/heads/security/dependency-remediation-2027-01-02"
 
   container:
     runs-on: ubuntu-latest

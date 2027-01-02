@@ -38,6 +38,10 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'security/dependency-remediation-2027-01-02'
         run: |
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          # Re-seed Deno's graph from the freshly resolved package-lock. An existing
+          # deno.lock otherwise retains transitive package versions resolved before
+          # npm overrides were added.
+          rm -f deno.lock
           deno install
           node --input-type=module <<'NODE'
           import assert from "node:assert/strict";

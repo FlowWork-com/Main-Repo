@@ -32,6 +32,8 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
+      - name: Install Deno dependencies
+        run: deno install --config deno.json --node-modules-dir=auto
       - name: Verify worker, Google, and execution handlers
         run: |
           deno test --unstable-sloppy-imports --config deno.json supabase/functions/advance-plan-run/handler_test.ts

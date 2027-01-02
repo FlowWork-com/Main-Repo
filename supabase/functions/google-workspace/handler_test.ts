@@ -8,6 +8,8 @@ import { GOOGLE_GMAIL_SCOPES, GOOGLE_REQUIRED_SCOPES } from './provider.ts';
 
 const userId = 'c1000000-0000-4000-8000-000000000001';
 const outsiderId = 'c1000000-0000-4000-8000-000000000002';
+const otherUserId = 'c1000000-0000-4000-8000-000000000003';
+const otherFileId = 'c3000000-0000-4000-8000-000000000002';
 const workspaceId = 'c2000000-0000-4000-8000-000000000001';
 const fileId = 'c3000000-0000-4000-8000-000000000001';
 const appOrigin = 'http://localhost:5173';
@@ -36,7 +38,7 @@ function createHarness(options: {
   const states = new Map<string, GoogleOAuthState>();
   const connections = new Map<string, GoogleWorkspaceConnection>();
   const loggedFailures: string[] = [];
-  const allowedMembers = new Set(options.member === false ? [] : [userId]);
+  const allowedMembers = new Set(options.member === false ? [] : [userId, otherUserId]);
   let secretCounter = 1;
   let now = Date.parse('2026-10-23T10:00:00.000Z');
 
@@ -48,7 +50,11 @@ function createHarness(options: {
       FLOWWORK_GOOGLE_REDIRECT_URI: 'https://project.example/functions/v1/google-workspace',
       FLOWWORK_GOOGLE_APP_REDIRECT_URL: appOrigin + '/',
     },
-    authenticate: async (token: string) => token === 'valid-token' ? { userId, context: {} } : null,
+    authenticate: async (token: string) => token === 'valid-token'
+      ? { userId, context: { token } }
+      : token === 'valid-other-token'
+      ? { userId: otherUserId, context: { token } }
+      : null,
     isWorkspaceMember: async (caller: { userId: string }, id: string) => id === workspaceId && allowedMembers.has(caller.userId),
     isCurrentMember: async (id: string, member: string) => id === workspaceId && allowedMembers.has(member),
     storeSecret: async (secret: string) => {
@@ -468,4 +474,88 @@ Deno.test('Google disconnect database failures return a sanitized retryable resp
   assertEquals(harness.connections.has(harness.key()), true);
   assertEquals(harness.secrets.get('c5000000-0000-4000-8000-000000000001'), 'refresh-token');
   assertEquals(harness.loggedFailures, ['GOOGLE_DISCONNECT_FAILED']);
+});
+
+
+Deno.test('Google Drive previews are isolated to the authenticated user\'s linked Google account', async () => {
+  const requests: Array<{ url: string; auth: string | null; refresh: string | null }> = [];
+  const harness = createHarness({
+    fetcher: async (input, init) => {
+      const url = String(input);
+      const auth = new Headers(init?.headers).get('authorization');
+      const refresh = url === 'https://oauth2.googleapis.com/token'
+        ? new URLSearchParams(String(init?.body)).get('refresh_token')
+        : null;
+      requests.push({ url, auth, refresh });
+
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return Response.json({
+          access_token: refresh === 'refresh-user-a' ? 'access-user-a' : 'access-user-b',
+          expires_in: 3600,
+          token_type: 'Bearer',
+        });
+      }
+      if (url.startsWith(`https://www.googleapis.com/drive/v3/files/${otherFileId}?fields=`)) {
+        if (auth !== 'Bearer access-user-b') {
+          return Response.json({ error: { message: 'File not found.' } }, { status: 404 });
+        }
+        return Response.json({
+          id: otherFileId,
+          name: 'private-workbook',
+          mimeType: 'application/vnd.google-apps.document',
+          capabilities: { canDownload: true },
+        });
+      }
+      if (url.startsWith(`https://www.googleapis.com/drive/v3/files/${otherFileId}/export?`)) {
+        if (auth !== 'Bearer access-user-b') {
+          return Response.json({ error: { message: 'File not found.' } }, { status: 404 });
+        }
+        return new Response('User B private workbook contents', {
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        });
+      }
+      throw new Error('Unexpected external request.');
+    },
+  });
+
+  const userASecretId = 'c5000000-0000-4000-8000-000000000011';
+  const userBSecretId = 'c5000000-0000-4000-8000-000000000012';
+  harness.secrets.set(userASecretId, 'refresh-user-a');
+  harness.secrets.set(userBSecretId, 'refresh-user-b');
+  for (const [member, secretId, email] of [
+    [userId, userASecretId, 'user-a@example.test'],
+    [otherUserId, userBSecretId, 'user-b@example.test'],
+  ] as const) {
+    harness.connections.set(harness.key(workspaceId, member), {
+      workspace_id: workspaceId,
+      user_id: member,
+      google_subject: member,
+      google_email: email,
+      granted_scopes: [...GOOGLE_REQUIRED_SCOPES],
+      refresh_secret_id: secretId,
+      connected_at: new Date(harness.now()).toISOString(),
+    });
+  }
+
+  const userAAttempt = await harness.handler(harness.post({
+    action: 'preview_file',
+    workspaceId,
+    fileId: otherFileId,
+  }, 'valid-token'));
+  const userAResponse = asRecord(await userAAttempt.json());
+  assert(userAAttempt.status !== 200, 'User A must not read a file unavailable to User A in Google Drive.');
+  assert(!JSON.stringify(userAResponse).includes('User B private workbook contents'),
+    'User B workbook contents must not be returned to User A.');
+
+  const userBAttempt = await harness.handler(harness.post({
+    action: 'preview_file',
+    workspaceId,
+    fileId: otherFileId,
+  }, 'valid-other-token'));
+  const userBResponse = asRecord(await userBAttempt.json());
+  const preview = asRecord(userBResponse.preview);
+  assertEquals(userBAttempt.status, 200);
+  assertEquals(preview.content, 'User B private workbook contents');
+  assert(requests.some((request) => request.refresh === 'refresh-user-a'), 'User A must use User A\'s refresh token.');
+  assert(requests.some((request) => request.refresh === 'refresh-user-b'), 'User B must use User B\'s refresh token.');
 });

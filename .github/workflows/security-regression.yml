@@ -1,0 +1,40 @@
+name: Security regression
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "supabase/functions/**"
+      - "supabase/migrations/**"
+      - ".github/workflows/security-regression.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  application-check:
+    name: Typecheck, lint, tests, and production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+
+  edge-security-tests:
+    name: Edge authorization regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Verify worker, Google, and execution handlers
+        run: |
+          deno test --unstable-sloppy-imports --config deno.json supabase/functions/advance-plan-run/handler_test.ts
+          deno test --unstable-sloppy-imports --config deno.json supabase/functions/google-workspace/handler_test.ts
+          deno test --unstable-sloppy-imports --config deno.json supabase/functions/execute-tool/handler_test.ts
+          deno test --unstable-sloppy-imports --config deno.json supabase/functions/plan-workflow/handler_test.ts

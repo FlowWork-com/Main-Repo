@@ -129,7 +129,53 @@ begin
   end if;
 
   if not (
-    (p_file_name ~* '[.]pdf
+    (p_file_name ~* '[.]pdf$' and lower(p_content_type) = 'application/pdf')
+    or (p_file_name ~* '[.]txt$' and lower(p_content_type) = 'text/plain')
+    or (p_file_name ~* '[.]csv$' and lower(p_content_type) = 'text/csv')
+    or (p_file_name ~* '[.]tsv$' and lower(p_content_type) = 'text/tab-separated-values')
+    or (p_file_name ~* '[.]xls$' and lower(p_content_type) = 'application/vnd.ms-excel')
+    or (p_file_name ~* '[.]xlsx$' and lower(p_content_type) = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    or (p_file_name ~* '[.](jpg|jpeg)$' and lower(p_content_type) = 'image/jpeg')
+    or (p_file_name ~* '[.]png$' and lower(p_content_type) = 'image/png')
+  ) then
+    raise exception 'Invalid task file metadata.' using errcode = '22023';
+  end if;
+
+  v_folders := storage.foldername(p_storage_path);
+  if coalesce(array_length(v_folders, 1), 0) <> 3
+    or v_folders[1] is distinct from p_workspace_id::text
+    or v_folders[2] is distinct from p_task_id::text
+    or v_folders[3] !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    or storage.filename(p_storage_path) is distinct from p_file_name then
+    raise exception 'Invalid task file path.' using errcode = '22023';
+  end if;
+
+  select o.* into v_object
+  from storage.objects o
+  where o.bucket_id = 'workflow-files'
+    and o.name = p_storage_path
+    and o.owner_id = v_user_id::text;
+
+  if not found then
+    raise exception 'Uploaded task file not found or not owned by the uploader.' using errcode = '42501';
+  end if;
+
+  if lower(coalesce(v_object.metadata->>'mimetype', '')) is distinct from lower(p_content_type)
+    or coalesce(v_object.metadata->>'size', '') !~ '^[0-9]+$'
+    or (v_object.metadata->>'size')::bigint > 10485760 then
+    raise exception 'Uploaded task file metadata is invalid.' using errcode = '22023';
+  end if;
+
+  insert into public.task_files (
+    workspace_id, task_id, file_name, storage_path, content_type, uploaded_by
+  ) values (
+    p_workspace_id, p_task_id, p_file_name, p_storage_path, lower(p_content_type), v_user_id
+  )
+  returning id into v_file_id;
+
+  return v_file_id;
+end;
+$$;
 
 create or replace function public.record_invoice_extraction_feedback(
   p_task_id uuid,

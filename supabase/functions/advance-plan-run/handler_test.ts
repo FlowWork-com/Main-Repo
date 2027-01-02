@@ -14,12 +14,19 @@ const runId = '54000000-0000-4000-8000-000000000001';
 const userId = '41000000-0000-4000-8000-000000000001';
 const otherUserId = '41000000-0000-4000-8000-000000000002';
 const otherRunId = '54000000-0000-4000-8000-000000000002';
+const workspaceId = '42000000-0000-4000-8000-000000000001';
+const otherWorkspaceId = '42000000-0000-4000-8000-000000000002';
 
-function createHarness(authorized = true, processError?: Error) {
+function createHarness(authorized = true, processError?: Error, sharedMembership = false) {
   const scheduled: (() => Promise<void>)[] = [];
   const dispatched: string[] = [];
   const processed: string[] = [];
   const loggedFailures: string[] = [];
+  const runWorkspace = new Map([[runId, workspaceId], [otherRunId, otherWorkspaceId]]);
+  const memberships = new Map<string, Set<string>>([
+    [userId, new Set([workspaceId])],
+    [otherUserId, new Set([otherWorkspaceId, ...(sharedMembership ? [workspaceId] : [])])],
+  ]);
   const handler = createAdvancePlanRunHandler({
     origins: parseAllowedOrigins('https://app.example.test'),
     workerSecret: 'worker-only-secret-with-at-least-32-chars',
@@ -28,9 +35,10 @@ function createHarness(authorized = true, processError?: Error) {
       : token === 'valid-other-user-token'
       ? { userId: otherUserId, context: { token } }
       : null,
-    authorizeRun: async (actorId: string, requestedRunId: string) =>
-      authorized && ((actorId === userId && requestedRunId === runId) ||
-        (actorId === otherUserId && requestedRunId === otherRunId)),
+    authorizeRun: async (actorId: string, requestedRunId: string) => {
+      const targetWorkspace = runWorkspace.get(requestedRunId);
+      return authorized && targetWorkspace !== undefined && memberships.get(actorId)?.has(targetWorkspace) === true;
+    },
     scheduleBackground: (task: () => Promise<void>) => { scheduled.push(task); },
     dispatchWorker: async (requestedRunId: string) => { dispatched.push(requestedRunId); },
     processRun: async (requestedRunId: string) => {
@@ -39,7 +47,7 @@ function createHarness(authorized = true, processError?: Error) {
     },
     logFailure: (code: string) => { loggedFailures.push(code); },
   });
-  return { handler, scheduled, dispatched, processed, loggedFailures };
+  return { handler, scheduled, dispatched, processed, loggedFailures, memberships, runWorkspace };
 }
 
 function post(body: unknown, headers: Record<string, string> = {}) {
@@ -193,6 +201,23 @@ Deno.test('two authenticated accounts cannot dispatch each other user\'s queued 
   assertEquals(scheduled.length, 1);
   await scheduled[0]();
   assertEquals(dispatched, [otherRunId]);
+});
+
+Deno.test('explicit workspace sharing authorizes access while cross-workspace access is denied', async () => {
+  const shared = createHarness(true, undefined, true);
+  const sharedAccess = await shared.handler(post({ planRunId: runId }, {
+    authorization: 'Bearer valid-other-user-token',
+  }));
+  assertEquals(sharedAccess.status, 202);
+  await shared.scheduled[0]();
+  assertEquals(shared.dispatched, [runId]);
+
+  const isolated = createHarness();
+  const crossWorkspace = await isolated.handler(post({ planRunId: runId }, {
+    authorization: 'Bearer valid-other-user-token',
+  }));
+  assertEquals(crossWorkspace.status, 403);
+  assertEquals(isolated.scheduled.length, 0);
 });
 
 Deno.test('missing authentication and forged worker headers are rejected', async () => {
